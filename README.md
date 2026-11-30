@@ -93,7 +93,7 @@ flowchart LR
 | 1 | **Input filtration** | `guardrails.check_input` | Blocks prompt injection / jailbreak patterns (override instructions, reveal system prompt, role hijack, bypass access control, exfiltration, encoded payloads) before any retrieval runs |
 | 2 | **PII masking** | `guardrails.mask_pii` | Redacts SSN, card numbers (Luhn-checked), email, phone, IBAN, account numbers, DOB in the question, the retrieved context and the answer — the LLM never sees raw PII; optional Presidio NER (`pii_detectors`) adds names and addresses |
 | 3 | **RBAC** | `rbac.UserContext` | User entitlements (business units + clearance) become a Vector Search **filter**, so unauthorized chunks are never retrieved; re-checked after retrieval as defence in depth |
-| 4 | **Output verification** | `guardrails.verify_answer` | Scores groundedness (every number must exist in the context; content-word support per sentence), rejects citations to documents that were not retrieved, and returns a refusal instead of an ungrounded answer |
+| 4 | **Output verification** | `guardrails.verify_answer` | Scores groundedness (every number must exist in the context; content-word support per sentence), rejects citations to documents that were not retrieved, and returns a refusal instead of an ungrounded answer; an LLM judge (`groundedness_judge`) gives a second opinion on borderline or negated answers (~2.5% of requests) |
 
 Example — same question, two employees:
 
@@ -174,6 +174,7 @@ databricks-enterprise-rag-assistant/
 │   ├── graph_retrieval.py       # one-hop graph expansion of the retrieved policies
 │   ├── rbac.py                  # entitlements → acl_tag filter
 │   ├── guardrails.py            # input filter, PII masking, output verification
+│   ├── groundedness_judge.py    # LLM second opinion for borderline groundedness
 │   ├── pii_detectors.py         # regex + optional Presidio PII detectors, span merging
 │   ├── prompting.py             # citation-forcing prompt
 │   ├── assistant.py             # orchestration + MLflow trace spans

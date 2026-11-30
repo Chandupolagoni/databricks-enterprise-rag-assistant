@@ -73,7 +73,8 @@ class AssistantResponse:
 
 class KnowledgeAssistant:
     def __init__(self, retriever, reranker, llm, settings: Settings | None = None, context_expander=None,
-                 query_rewriter=None, graph_expander=None, pii_masker=None):
+                 query_rewriter=None, graph_expander=None, pii_masker=None,
+                 groundedness_judge=None):
         self.retriever = retriever
         self.reranker = reranker
         self.llm = llm
@@ -82,6 +83,7 @@ class KnowledgeAssistant:
         self.query_rewriter = query_rewriter         # e.g. query_rewrite.LLMQueryRewriter
         self.graph_expander = graph_expander         # e.g. graph_retrieval.GraphExpander
         self.mask = pii_masker or mask_pii           # e.g. pii_detectors.build_masker(use_presidio=True)
+        self.groundedness_judge = groundedness_judge  # e.g. groundedness_judge.GroundednessJudge(judge_llm)
 
     def ask(self, question: str, user: UserContext, history: list[dict] | None = None) -> AssistantResponse:
         """Answer ``question``. ``history`` is the prior chat as ``[{"role", "content"}]``;
@@ -160,7 +162,15 @@ class KnowledgeAssistant:
             with _span("guardrail.output", "GUARDRAIL") as sp:
                 v = verify_answer(raw, safe_chunks, self.s.min_groundedness)
                 sp.set_outputs(asdict(v))
-            if not v.passed:
+            passed = v.passed
+            if self.groundedness_judge is not None:
+                with _span("guardrail.groundedness_judge", "GUARDRAIL") as sp:
+                    jd = self.groundedness_judge.review(q_masked.text, raw, safe_chunks, v)
+                    sp.set_outputs(asdict(jd))
+                if jd.consulted:
+                    events.append(f"groundedness_judge:{jd.trigger}:{jd.verdict}:{'flipped' if jd.flipped else 'kept'}")
+                passed = jd.passed
+            if not passed:
                 events.append(f"output_blocked:groundedness={v.groundedness}:invalid_citations={v.invalid_citations}")
                 return self._done(AssistantResponse(self.s.refusal_text, "refused_ungrounded",
                                                     groundedness=v.groundedness, guardrail_events=events,

@@ -20,7 +20,7 @@ Items are picked roughly top to bottom; tick an item (`[x]`) in the same PR that
 
 ## Guardrails and security
 - [x] Presidio-based PII detection as an optional second detector next to the regex rules
-- [ ] LLM-based groundedness judge as a second opinion when the lexical score is borderline
+- [x] LLM-based groundedness judge as a second opinion when the lexical score is borderline
 - [ ] Red-team test set: 20 prompt-injection and jailbreak variants with expected verdicts
 - [ ] Prompt-injection detection inside retrieved documents (indirect injection)
 - [ ] Audit log Delta table: user, question hash, retrieved doc ids, guardrail events, status

@@ -11,6 +11,7 @@
 # MAGIC 4. **PII masking** of the context before it reaches the LLM (regex rules, optionally + Presidio NER)
 # MAGIC 5. **Generation** with a strict, citation-forcing prompt
 # MAGIC 6. **Output guardrail** – groundedness + citation validation; refuse instead of hallucinating
+# MAGIC    → **LLM judge** (`judge_endpoint`) as a second opinion only when the lexical score is borderline or the answer contains a negation
 
 # COMMAND ----------
 
@@ -29,6 +30,7 @@ import mlflow
 from ekb.assistant import KnowledgeAssistant
 from ekb.config import Settings
 from ekb.graph_retrieval import GraphExpander
+from ekb.groundedness_judge import GroundednessJudge
 from ekb.kg_schema import KGEdge
 from ekb.llm import DatabricksLLM
 from ekb.metadata_boost import MetadataAwareRetriever, latest_versions
@@ -79,6 +81,9 @@ assistant = KnowledgeAssistant(
     # Regex always runs; Presidio only adds spans. If Presidio fails at request time the regex
     # result is used and a `pii_detector_error:presidio:...` guardrail event is recorded.
     pii_masker=build_masker(use_presidio=dbutils.widgets.get("pii_detector") == "regex+presidio"),
+    # Second opinion on unsure answers only (~1 in 40 golden questions); citation and number
+    # failures are never overruled, and a judge error keeps the lexical decision.
+    groundedness_judge=GroundednessJudge(DatabricksLLM(s.judge_endpoint, max_tokens=256)),
 )
 
 users = {r.user_id: UserContext(r.user_id, tuple(b for b in (r.business_units or "").split(";") if b),

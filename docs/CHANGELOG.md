@@ -2,6 +2,10 @@
 
 All notable changes to this project. Newest first.
 
+## 2026-11-30 — LLM groundedness judge as a second opinion on unsure answers
+- `ekb.groundedness_judge`: `GroundednessJudge` computes continuous lexical support and consults the judge endpoint only when it is borderline (0.3–0.8) or a confidently-grounded answer contains a polarity cue (`not`, `never`, `except`, …); a verdict with confidence ≥ 0.7 can flip the decision either way, while missing/invalid citations and invented numbers are never overruled and a judge error or unparsable reply keeps the lexical decision. `KnowledgeAssistant(groundedness_judge=...)` runs it in a `guardrail.groundedness_judge` span and logs `groundedness_judge:<trigger>:<verdict>:<flipped|kept>`; wired into notebook 04.
+- Why: word overlap refuses correct paraphrases and, because negations are stop words, scores a reversed obligation ("do not require dual authorization") as fully grounded. The judge closes both gaps at ~2.5% extra LLM calls (1 of 40 golden questions), golden metrics unchanged; 13 new tests (149 total).
+
 ## 2026-11-30 — Optional Presidio PII detector next to the regex rules
 - `ekb.pii_detectors`: span-based `RegexDetector` (the existing rules) and `PresidioDetector` (injectable `AnalyzerEngine`, explicit entity map without `DATE_TIME`, score threshold 0.6, allow-list for the bank's name and job titles); `CompositePIIMasker` merges overlapping spans (regex label wins) and is a drop-in for `mask_pii`; a failing detector falls back to the regex result and is reported in `Redaction.errors`. `KnowledgeAssistant(pii_masker=...)` uses it for the question, context and answer; notebook 04 adds a `pii_detector` widget.
 - Why: the regex layer only catches structured identifiers, so free-text PII such as the client name in the onboarding SOP's example record ("client Jane Doe") was sent to the LLM and the traces; with Presidio enabled it is masked while deadlines and role titles stay readable. 8 new tests with a stub analyzer (136 total).
