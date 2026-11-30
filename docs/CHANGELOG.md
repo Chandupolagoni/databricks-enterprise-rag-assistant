@@ -2,6 +2,10 @@
 
 All notable changes to this project. Newest first.
 
+## 2026-11-30 — Optional Presidio PII detector next to the regex rules
+- `ekb.pii_detectors`: span-based `RegexDetector` (the existing rules) and `PresidioDetector` (injectable `AnalyzerEngine`, explicit entity map without `DATE_TIME`, score threshold 0.6, allow-list for the bank's name and job titles); `CompositePIIMasker` merges overlapping spans (regex label wins) and is a drop-in for `mask_pii`; a failing detector falls back to the regex result and is reported in `Redaction.errors`. `KnowledgeAssistant(pii_masker=...)` uses it for the question, context and answer; notebook 04 adds a `pii_detector` widget.
+- Why: the regex layer only catches structured identifiers, so free-text PII such as the client name in the onboarding SOP's example record ("client Jane Doe") was sent to the LLM and the traces; with Presidio enabled it is masked while deadlines and role titles stay readable. 8 new tests with a stub analyzer (136 total).
+
 ## 2026-11-11 — Optional Neo4j export (Cypher MERGE upserts)
 - `ekb.kg_neo4j`: `export_statements` re-validates the graph, creates a unique `node_id` constraint per label, batches `UNWIND $rows … MERGE` upserts for nodes (per label) and relationships (per source label × relation × target label), stamps an `export_id` and optionally prunes facts missing from the current snapshot; `run_export` runs DDL then one write transaction with the `neo4j` driver; `to_cypher_script` renders an escaped `.cypher` file. `scripts/export_neo4j.py` exports the fixture graph; notebook 06 exports the Delta tables when `neo4j_uri` is set (credentials from a secret scope).
 - Why: analysts want multi-hop Cypher and graph exploration, but a naive export would duplicate nodes on every run and interpolate LLM-extracted text into Cypher; labels/types now come only from the fixed schema and all values are parameters (an injection-style evidence string stays data). 6 new tests (128 total).

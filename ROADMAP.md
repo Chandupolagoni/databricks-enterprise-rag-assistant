@@ -19,7 +19,7 @@ Items are picked roughly top to bottom; tick an item (`[x]`) in the same PR that
 - [x] Optional Neo4j export: Cypher `MERGE` upsert script for nodes and relationships
 
 ## Guardrails and security
-- [ ] Presidio-based PII detection as an optional second detector next to the regex rules
+- [x] Presidio-based PII detection as an optional second detector next to the regex rules
 - [ ] LLM-based groundedness judge as a second opinion when the lexical score is borderline
 - [ ] Red-team test set: 20 prompt-injection and jailbreak variants with expected verdicts
 - [ ] Prompt-injection detection inside retrieved documents (indirect injection)
