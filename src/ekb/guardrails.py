@@ -71,6 +71,7 @@ PII_PATTERNS: list[tuple[str, re.Pattern]] = [
 class Redaction:
     text: str
     findings: dict[str, int] = field(default_factory=dict)
+    errors: list[str] = field(default_factory=list)      # detectors that failed (masking fell back)
 
     @property
     def found_pii(self) -> bool:

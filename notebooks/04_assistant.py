@@ -8,7 +8,7 @@
 # MAGIC 2. **RBAC** – the user's entitlements become a Vector Search filter
 # MAGIC 3. **Hybrid search** (BM25 + vector) → **LLM rerank** → top 5 chunks
 # MAGIC    → **parent expansion**: each top chunk is swapped for its parent passage (`silver_parents`) under a token budget
-# MAGIC 4. **PII masking** of the context before it reaches the LLM
+# MAGIC 4. **PII masking** of the context before it reaches the LLM (regex rules, optionally + Presidio NER)
 # MAGIC 5. **Generation** with a strict, citation-forcing prompt
 # MAGIC 6. **Output guardrail** – groundedness + citation validation; refuse instead of hallucinating
 
@@ -33,6 +33,7 @@ from ekb.kg_schema import KGEdge
 from ekb.llm import DatabricksLLM
 from ekb.metadata_boost import MetadataAwareRetriever, latest_versions
 from ekb.parent_child import ParentExpander
+from ekb.pii_detectors import build_masker
 from ekb.query_rewrite import LLMQueryRewriter
 from ekb.rbac import UserContext
 from ekb.rerank import LLMReranker
@@ -41,6 +42,10 @@ from ekb.retrieval import DatabricksHybridRetriever
 dbutils.widgets.text("catalog", "workspace")
 dbutils.widgets.text("schema", "ekb")
 dbutils.widgets.text("llm_endpoint", "databricks-meta-llama-3-3-70b-instruct")
+# "regex+presidio" adds Presidio NER (names, addresses) on top of the regex rules. It needs
+# `presidio-analyzer` and a spaCy model on the cluster, e.g. a cluster library or:
+#   %pip install presidio-analyzer && python -m spacy download en_core_web_lg
+dbutils.widgets.dropdown("pii_detector", "regex", ["regex", "regex+presidio"])
 s = Settings.from_env(catalog=dbutils.widgets.get("catalog"), schema=dbutils.widgets.get("schema"),
                       llm_endpoint=dbutils.widgets.get("llm_endpoint"))
 
@@ -71,6 +76,9 @@ assistant = KnowledgeAssistant(
     context_expander=ParentExpander(parents, s.context_max_tokens),
     query_rewriter=LLMQueryRewriter(llm),
     graph_expander=GraphExpander(kg_edges, latest_parents, titles, max_added=2),
+    # Regex always runs; Presidio only adds spans. If Presidio fails at request time the regex
+    # result is used and a `pii_detector_error:presidio:...` guardrail event is recorded.
+    pii_masker=build_masker(use_presidio=dbutils.widgets.get("pii_detector") == "regex+presidio"),
 )
 
 users = {r.user_id: UserContext(r.user_id, tuple(b for b in (r.business_units or "").split(";") if b),

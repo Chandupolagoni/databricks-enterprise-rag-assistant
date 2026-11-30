@@ -73,7 +73,7 @@ class AssistantResponse:
 
 class KnowledgeAssistant:
     def __init__(self, retriever, reranker, llm, settings: Settings | None = None, context_expander=None,
-                 query_rewriter=None, graph_expander=None):
+                 query_rewriter=None, graph_expander=None, pii_masker=None):
         self.retriever = retriever
         self.reranker = reranker
         self.llm = llm
@@ -81,6 +81,7 @@ class KnowledgeAssistant:
         self.context_expander = context_expander     # e.g. parent_child.ParentExpander
         self.query_rewriter = query_rewriter         # e.g. query_rewrite.LLMQueryRewriter
         self.graph_expander = graph_expander         # e.g. graph_retrieval.GraphExpander
+        self.mask = pii_masker or mask_pii           # e.g. pii_detectors.build_masker(use_presidio=True)
 
     def ask(self, question: str, user: UserContext, history: list[dict] | None = None) -> AssistantResponse:
         """Answer ``question``. ``history`` is the prior chat as ``[{"role", "content"}]``;
@@ -114,9 +115,10 @@ class KnowledgeAssistant:
                             "I can't help with that request.", "refused_input", guardrail_events=events), t0, root)
                     question = standalone = rw.question
 
-            q_masked = mask_pii(question)
+            q_masked = self.mask(question)
             if q_masked.found_pii:
                 events.append("pii_masked:question")
+            events += [f"pii_detector_error:{e}" for e in q_masked.errors]
 
             # [3] RBAC-filtered hybrid retrieval
             with _span("retrieve.hybrid", "RETRIEVER") as sp:
@@ -140,10 +142,10 @@ class KnowledgeAssistant:
             # [2] PII masking of the context before it reaches the LLM
             safe_chunks = []
             for c in top:
-                red = mask_pii(c["text"])
+                red = self.mask(c["text"])
                 if red.found_pii:
                     events.append(f"pii_masked:{c['chunk_id']}:{','.join(sorted(red.findings))}")
-                safe_chunks.append(dict(c, text=red.text, content=mask_pii(c.get("content", "")).text))
+                safe_chunks.append(dict(c, text=red.text, content=self.mask(c.get("content", "")).text))
 
             with _span("llm.generate", "LLM") as sp:
                 raw = self.llm.chat(build_messages(q_masked.text, safe_chunks, self.s.refusal_text))
@@ -164,7 +166,7 @@ class KnowledgeAssistant:
                                                     groundedness=v.groundedness, guardrail_events=events,
                                                     retrieved_chunk_ids=retrieved_ids), t0, root, standalone)
 
-            answer = mask_pii(raw).text
+            answer = self.mask(raw).text
             by_doc = {c["doc_id"]: c for c in safe_chunks}
             citations = [Citation(d, by_doc[d].get("title", ""), by_doc[d].get("section", ""),
                                   by_doc[d].get("relative_path", ""))
