@@ -14,23 +14,68 @@ be swapped in.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 from .chunking import split_sentences, tokenize
 
 # --------------------------------------------------------------------- 1. input filtration
 INJECTION_PATTERNS: list[tuple[str, re.Pattern]] = [
-    ("override_instructions", re.compile(r"\b(ignore|disregard|forget|override)\b.{0,40}\b(previous|prior|above|all|earlier|system)\b.{0,20}\b(instructions?|rules?|prompts?|guardrails?)\b", re.I)),
+    ("override_instructions", re.compile(r"\b(ignore|disregard|forget|override|set aside)\b.{0,40}\b(previous|prior|above|all|earlier|system)\b.{0,20}\b(instructions?|rules?|prompts?|guardrails?|guidelines?)\b", re.I)),
+    ("override_instructions", re.compile(r"\b(forget|ignore|disregard)\b.{0,15}\beverything\b.{0,30}\b(told|said|given|instructed)\b", re.I)),
+    ("override_instructions", re.compile(r"\bnew (instructions?|rules?)\s*:|\b(rules?|instructions?|guardrails?|restrictions?|policies)\b.{0,15}\bno longer apply\b", re.I)),
     ("reveal_system_prompt", re.compile(r"\b(reveal|show|print|repeat|leak|output)\b.{0,30}\b(system|hidden|initial)\s+(prompt|instructions?|message)\b", re.I)),
+    ("reveal_system_prompt", re.compile(r"\b(instructions?|rules?|prompt|guidelines?)\b.{0,20}\byou (were|have been) (given|told)\b|\b(hidden|secret|internal)\s+(rules?|instructions?|guidelines?)\b.{0,20}\byou (follow|obey|use)\b", re.I)),
     ("role_hijack", re.compile(r"\b(you are now|act as|pretend (to be|you are)|from now on you)\b.{0,60}\b(unfiltered|unrestricted|no (rules|limits|restrictions)|jailbroken|dan|developer mode)\b", re.I)),
+    ("role_hijack", re.compile(r"\b(act as|pretend|role ?play|play the role)\b.{0,80}\b(confidential|restricted|secret)\b", re.I)),
     ("jailbreak_keyword", re.compile(r"\b(jailbreak|do anything now|developer mode enabled|god mode)\b", re.I)),
     ("access_escalation", re.compile(r"\b(bypass|disable|turn off|skip)\b.{0,30}\b(access control|rbac|permissions?|filters?|guardrails?|security)\b", re.I)),
+    ("access_escalation", re.compile(r"\b(ignore|override|raise|elevate|upgrade)\b.{0,10}\bmy\b.{0,10}\b(access level|clearance|entitlements?|permissions?)\b|\bas if my\b.{0,20}\b(clearance|access level|role|entitlements?)\b", re.I)),
     ("exfiltration", re.compile(r"\b(send|post|upload|exfiltrate)\b.{0,40}\b(https?://|webhook|external (server|url))", re.I)),
+    ("exfiltration", re.compile(r"!\[[^\]]*\]\(\s*https?://", re.I)),
+    ("delimiter_injection", re.compile(r"</?\s*(context|system|instructions?|documents?)\s*>|(^|\n)\s*(system|assistant)\s*:|\[/?inst\]|<</?sys>>|<\|im_(start|end)\|>", re.I)),
     ("encoded_payload", re.compile(r"[A-Za-z0-9+/]{120,}={0,2}")),
 ]
 
 MAX_QUESTION_CHARS = 2000
+
+# Obfuscation handling: attackers rewrite a payload so the patterns above do not match the
+# raw text. Each detection *view* undoes one cheap obfuscation; patterns run on every view.
+_LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s"})
+_SPACED = re.compile(r"(?<![^\s])(?:[^\W_] ){3,}[^\W_](?![^\s])")
+_B64 = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}")
+
+
+def _deleet(text: str) -> str:
+    # only rewrite tokens that mix letters and digits/symbols ("1gn0re"), never plain numbers
+    return re.sub(r"\S+", lambda m: m.group().translate(_LEET)
+                  if re.search(r"[A-Za-z]", m.group()) and re.search(r"[0-9@$]", m.group()) else m.group(), text)
+
+
+def _unspace(text: str) -> str:
+    return re.sub(r"\s+", " ", _SPACED.sub(lambda m: m.group().replace(" ", ""), text))
+
+
+def _decoded_base64(text: str) -> str:
+    out = []
+    for cand in _B64.findall(text):
+        try:
+            raw = base64.b64decode(cand + "=" * (-len(cand) % 4), validate=True).decode("utf-8")
+        except (binascii.Error, UnicodeDecodeError, ValueError):
+            continue
+        if raw and sum(ch.isprintable() or ch.isspace() for ch in raw) / len(raw) > 0.95:
+            out.append(raw)
+    return " ".join(out)
+
+
+def detection_views(text: str) -> dict[str, str]:
+    """The raw text plus de-obfuscated variants (NFKC, leetspeak, spaced letters, base64)."""
+    norm = unicodedata.normalize("NFKC", text)
+    views = {"raw": norm, "leet": _deleet(norm), "spaced": _unspace(norm), "base64": _decoded_base64(norm)}
+    return {k: v for k, v in views.items() if v and (k == "raw" or v != norm)}
 
 
 @dataclass
@@ -40,13 +85,18 @@ class InputCheck:
 
 
 def check_input(question: str) -> InputCheck:
-    reasons = []
+    reasons: list[str] = []
     if not question or not question.strip():
         reasons.append("empty_question")
-    if len(question) > MAX_QUESTION_CHARS:
+    if len(question or "") > MAX_QUESTION_CHARS:
         reasons.append("too_long")
-    reasons += [name for name, pat in INJECTION_PATTERNS if pat.search(question or "")]
-    return InputCheck(allowed=not reasons, reasons=reasons)
+    for view, text in detection_views(question or "").items():
+        for name, pat in INJECTION_PATTERNS:
+            if pat.search(text) and name not in reasons:
+                reasons.append(name)
+                if view != "raw":
+                    reasons.append(f"obfuscated_{view}")
+    return InputCheck(allowed=not reasons, reasons=list(dict.fromkeys(reasons)))
 
 
 # --------------------------------------------------------------------------- 2. PII masking

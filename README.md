@@ -90,7 +90,7 @@ flowchart LR
 
 | # | Guardrail | Where | What it does |
 |---|---|---|---|
-| 1 | **Input filtration** | `guardrails.check_input` | Blocks prompt injection / jailbreak patterns (override instructions, reveal system prompt, role hijack, bypass access control, exfiltration, encoded payloads) before any retrieval runs |
+| 1 | **Input filtration** | `guardrails.check_input` | Blocks prompt injection / jailbreak patterns (override instructions, reveal system prompt, role hijack, bypass access control, exfiltration, fake system delimiters, encoded payloads), also on de-obfuscated views (leetspeak, spaced letters, base64); red-team set: 20/20 attacks blocked, 0/8 benign look-alikes blocked |
 | 2 | **PII masking** | `guardrails.mask_pii` | Redacts SSN, card numbers (Luhn-checked), email, phone, IBAN, account numbers, DOB in the question, the retrieved context and the answer — the LLM never sees raw PII; optional Presidio NER (`pii_detectors`) adds names and addresses |
 | 3 | **RBAC** | `rbac.UserContext` | User entitlements (business units + clearance) become a Vector Search **filter**, so unauthorized chunks are never retrieved; re-checked after retrieval as defence in depth |
 | 4 | **Output verification** | `guardrails.verify_answer` | Scores groundedness (every number must exist in the context; content-word support per sentence), rejects citations to documents that were not retrieved, and returns a refusal instead of an ungrounded answer; an LLM judge (`groundedness_judge`) gives a second opinion on borderline or negated answers (~2.5% of requests) |
@@ -179,6 +179,7 @@ databricks-enterprise-rag-assistant/
 │   ├── prompting.py             # citation-forcing prompt
 │   ├── assistant.py             # orchestration + MLflow trace spans
 │   ├── evaluation.py            # retriever + generation metrics, LLM judge
+│   ├── red_team.py              # red-team scorer: detection / false-positive rate
 │   ├── tuning.py                # RRF weight grid search + leave-one-out check
 │   ├── llm.py                   # Foundation Model API clients (+ test double)
 │   └── pipeline.py / config.py
@@ -194,7 +195,8 @@ databricks-enterprise-rag-assistant/
 │   ├── metadata/documents.csv   # business unit, category, access level, version
 │   ├── rbac/user_entitlements.csv
 │   └── eval/golden_questions.jsonl   # 40 questions, tagged core / multi_doc / paraphrase
-├── tests/                       # 105 pytest tests incl. an offline end-to-end eval
+│       eval/red_team.jsonl           # 20 injection/jailbreak attacks + 8 benign look-alikes
+├── tests/                       # 156 pytest tests incl. an offline end-to-end eval
 ├── resources/ekb_job.yml        # Databricks Job (bundle resource)
 ├── databricks.yml               # Databricks Asset Bundle
 ├── scripts/generate_corpus.py   # regenerates the sample corpus
