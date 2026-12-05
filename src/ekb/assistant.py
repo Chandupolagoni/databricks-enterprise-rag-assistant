@@ -11,6 +11,7 @@
              ─► prompt + LLM
              ─► [4] output verification (groundedness + citation check) ─► mask PII in answer
              ─► answer + citations   (or a refusal)
+             ─► optional audit log row (hashed question, doc ids, guardrail events)
 
 Every step is wrapped in an MLflow trace span when MLflow is installed, so a request can
 be inspected step by step in the MLflow UI (the Databricks-native equivalent of LangSmith
@@ -67,6 +68,7 @@ class AssistantResponse:
     retrieved_chunk_ids: list[str] = field(default_factory=list)
     latency_ms: int = 0
     standalone_question: str | None = None   # set when a follow-up was rewritten; store it in history
+    audit_request_id: str | None = None      # id of the audit-log row, when an audit logger is set
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -75,7 +77,7 @@ class AssistantResponse:
 class KnowledgeAssistant:
     def __init__(self, retriever, reranker, llm, settings: Settings | None = None, context_expander=None,
                  query_rewriter=None, graph_expander=None, pii_masker=None,
-                 groundedness_judge=None, context_guard=None):
+                 groundedness_judge=None, context_guard=None, audit_logger=None):
         self.retriever = retriever
         self.reranker = reranker
         self.llm = llm
@@ -86,10 +88,18 @@ class KnowledgeAssistant:
         self.mask = pii_masker or mask_pii           # e.g. pii_detectors.build_masker(use_presidio=True)
         self.groundedness_judge = groundedness_judge  # e.g. groundedness_judge.GroundednessJudge(judge_llm)
         self.context_guard = context_guard            # e.g. context_guard.ContextInjectionGuard()
+        self.audit_logger = audit_logger              # e.g. audit.AuditLogger(delta_sink, hash_key)
 
     def ask(self, question: str, user: UserContext, history: list[dict] | None = None) -> AssistantResponse:
         """Answer ``question``. ``history`` is the prior chat as ``[{"role", "content"}]``;
-        with a ``query_rewriter`` set, follow-ups are rewritten into standalone questions."""
+        with a ``query_rewriter`` set, follow-ups are rewritten into standalone questions.
+        Every outcome, refusals included, is written to the audit log when one is set."""
+        resp = self._answer(question, user, history)
+        if self.audit_logger is not None:
+            resp.audit_request_id = self.audit_logger.log(question, user, resp).request_id
+        return resp
+
+    def _answer(self, question: str, user: UserContext, history: list[dict] | None) -> AssistantResponse:
         t0 = time.perf_counter()
         events: list[str] = []
         with _span("ekb.ask", "CHAIN") as root:

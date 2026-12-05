@@ -29,6 +29,7 @@ sys.path.append(os.path.abspath("../src"))
 import mlflow
 
 from ekb.assistant import KnowledgeAssistant
+from ekb.audit import AUDIT_COLUMNS, AuditLogger, audit_table_ddl
 from ekb.config import Settings
 from ekb.context_guard import ContextInjectionGuard
 from ekb.graph_retrieval import GraphExpander
@@ -71,6 +72,30 @@ kg_cols = ("src_id", "relation", "dst_id", "doc_id", "version", "evidence")
 kg_edges = [KGEdge(**{c: r[c] for c in kg_cols}) for r in spark.table(s.table("silver_kg_edges")).collect()]
 titles = {r.doc_id: r.title for r in spark.table(s.table("bronze_documents")).select("doc_id", "title").distinct().collect()}
 latest_parents = [p for p in parents if p["version"] == doc_versions.get(p["doc_id"], p["version"])]
+
+# Audit log: one append-only row per request (keyed question hash, retrieved / cited doc ids,
+# guardrail events, status) in gold_audit_log. The HMAC key lives in a secret scope so the
+# hashes cannot be reversed by guessing questions; a dev fallback keeps the demo runnable.
+audit_table = s.table("gold_audit_log")
+spark.sql(audit_table_ddl(audit_table))
+try:
+    audit_key = dbutils.secrets.get("ekb", "audit_hmac_key")
+except Exception:
+    audit_key = "dev-only-audit-key"
+    print("⚠️ secret ekb/audit_hmac_key not found, using a dev key - do not use in production")
+
+
+class DeltaAuditSink:
+    """Appends each AuditRecord to the Delta table (one small commit per request; batch via a
+    queue or ZeroBus ingestion when traffic grows)."""
+
+    def write(self, record):
+        row = record.to_dict()
+        (spark.createDataFrame([row])
+              .selectExpr(*[f"CAST({name} AS {typ.replace(' NOT NULL', '')}) AS {name}" for name, typ in AUDIT_COLUMNS])
+              .write.mode("append").saveAsTable(audit_table))
+
+
 assistant = KnowledgeAssistant(
     retriever=MetadataAwareRetriever(DatabricksHybridRetriever(s.vs_endpoint, s.vs_index),
                                      catalog_versions=doc_versions),
@@ -90,6 +115,9 @@ assistant = KnowledgeAssistant(
     # replaced by a marker (`context_injection:<chunk>:<reasons>:redacted` event); a passage that
     # is mostly instructions is dropped. Use mode="flag" for a shadow rollout.
     context_guard=ContextInjectionGuard(),
+    # Every request, refusals included, is audited; fail_closed=True refuses to answer when the
+    # audit table cannot be written (use it where unaudited answers are not acceptable).
+    audit_logger=AuditLogger(DeltaAuditSink(), audit_key, app_version="ekb-0.x"),
 )
 
 users = {r.user_id: UserContext(r.user_id, tuple(b for b in (r.business_units or "").split(";") if b),
@@ -161,3 +189,18 @@ for q in ["What is the cut-off time for same-day Fedwire payments?", "What about
 
 show("Which policies must be satisfied before a new wealth client's account can be opened?", "u_wm_advisor")
 show("What does the outgoing wire SOP require?", "u_payments_ops")  # AML policy is compliance-only → not added
+
+# COMMAND ----------
+
+# MAGIC %md ### Audit log: who asked, what was read, which guardrails fired
+# MAGIC No question or answer text is stored, only the keyed hash, so the table can be shared with compliance and security reviewers.
+
+# COMMAND ----------
+
+display(spark.sql(f"""
+  SELECT event_ts, user_id, status, retrieved_doc_ids, cited_doc_ids, guardrail_categories, latency_ms
+  FROM {audit_table} ORDER BY event_ts DESC LIMIT 20"""))
+display(spark.sql(f"""
+  SELECT event_date, cat AS guardrail, count(*) AS requests
+  FROM {audit_table} LATERAL VIEW explode(guardrail_categories) AS cat
+  GROUP BY ALL ORDER BY event_date DESC, requests DESC"""))
