@@ -8,6 +8,7 @@
 # MAGIC 2. **RBAC** – the user's entitlements become a Vector Search filter
 # MAGIC 3. **Hybrid search** (BM25 + vector) → **LLM rerank** → top 5 chunks
 # MAGIC    → **parent expansion**: each top chunk is swapped for its parent passage (`silver_parents`) under a token budget
+# MAGIC    → **context guard**: instructions planted inside retrieved documents (indirect prompt injection) are redacted, mostly-injected passages dropped
 # MAGIC 4. **PII masking** of the context before it reaches the LLM (regex rules, optionally + Presidio NER)
 # MAGIC 5. **Generation** with a strict, citation-forcing prompt
 # MAGIC 6. **Output guardrail** – groundedness + citation validation; refuse instead of hallucinating
@@ -29,6 +30,7 @@ import mlflow
 
 from ekb.assistant import KnowledgeAssistant
 from ekb.config import Settings
+from ekb.context_guard import ContextInjectionGuard
 from ekb.graph_retrieval import GraphExpander
 from ekb.groundedness_judge import GroundednessJudge
 from ekb.kg_schema import KGEdge
@@ -84,6 +86,10 @@ assistant = KnowledgeAssistant(
     # Second opinion on unsure answers only (~1 in 40 golden questions); citation and number
     # failures are never overruled, and a judge error keeps the lexical decision.
     groundedness_judge=GroundednessJudge(DatabricksLLM(s.judge_endpoint, max_tokens=256)),
+    # Indirect prompt injection: segments of retrieved passages that address the model are
+    # replaced by a marker (`context_injection:<chunk>:<reasons>:redacted` event); a passage that
+    # is mostly instructions is dropped. Use mode="flag" for a shadow rollout.
+    context_guard=ContextInjectionGuard(),
 )
 
 users = {r.user_id: UserContext(r.user_id, tuple(b for b in (r.business_units or "").split(";") if b),
