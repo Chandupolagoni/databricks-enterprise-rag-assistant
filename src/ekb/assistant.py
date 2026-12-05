@@ -6,6 +6,7 @@
              ─► rerank (top-n)
              ─► optional parent expansion (child chunk → parent passage, token budget)
              ─► optional graph expansion (linked policies one hop away, RBAC-checked)
+             ─► optional context guard (redact / drop instructions planted in documents)
              ─► [2] mask PII in context
              ─► prompt + LLM
              ─► [4] output verification (groundedness + citation check) ─► mask PII in answer
@@ -74,7 +75,7 @@ class AssistantResponse:
 class KnowledgeAssistant:
     def __init__(self, retriever, reranker, llm, settings: Settings | None = None, context_expander=None,
                  query_rewriter=None, graph_expander=None, pii_masker=None,
-                 groundedness_judge=None):
+                 groundedness_judge=None, context_guard=None):
         self.retriever = retriever
         self.reranker = reranker
         self.llm = llm
@@ -84,6 +85,7 @@ class KnowledgeAssistant:
         self.graph_expander = graph_expander         # e.g. graph_retrieval.GraphExpander
         self.mask = pii_masker or mask_pii           # e.g. pii_detectors.build_masker(use_presidio=True)
         self.groundedness_judge = groundedness_judge  # e.g. groundedness_judge.GroundednessJudge(judge_llm)
+        self.context_guard = context_guard            # e.g. context_guard.ContextInjectionGuard()
 
     def ask(self, question: str, user: UserContext, history: list[dict] | None = None) -> AssistantResponse:
         """Answer ``question``. ``history`` is the prior chat as ``[{"role", "content"}]``;
@@ -140,6 +142,17 @@ class KnowledgeAssistant:
                 with _span("graph.expand", "RETRIEVER") as sp:
                     top = self.graph_expander.expand(q_masked.text, top, user)
                     sp.set_outputs({"links": [c["graph_link"] for c in top if c.get("graph_link")]})
+
+            # indirect prompt injection: instructions planted inside retrieved documents
+            if self.context_guard is not None:
+                with _span("guardrail.context", "GUARDRAIL") as sp:
+                    scan = self.context_guard.scan(top)
+                    sp.set_outputs({"findings": [f.event for f in scan.findings]})
+                events += scan.events
+                top = scan.chunks
+                if not top:
+                    return self._done(AssistantResponse(self.s.refusal_text, "no_context", guardrail_events=events,
+                                                        retrieved_chunk_ids=retrieved_ids), t0, root, standalone)
 
             # [2] PII masking of the context before it reaches the LLM
             safe_chunks = []
