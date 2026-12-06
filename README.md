@@ -95,6 +95,8 @@ flowchart LR
 | 3 | **RBAC** | `rbac.UserContext` | User entitlements (business units + clearance) become a Vector Search **filter**, so unauthorized chunks are never retrieved; re-checked after retrieval as defence in depth |
 | 4 | **Output verification** | `guardrails.verify_answer` | Scores groundedness (every number must exist in the context; content-word support per sentence), rejects citations to documents that were not retrieved, and returns a refusal instead of an ungrounded answer; an LLM judge (`groundedness_judge`) gives a second opinion on borderline or negated answers (~2.5% of requests) |
 
+Every request, refusals included, is written to the append-only `gold_audit_log` Delta table (`audit.AuditLogger`): user, keyed HMAC hash of the question (no question or answer text), retrieved and cited document ids, guardrail events and categories, status and latency — so an access review can show which documents each user received.
+
 Example — same question, two employees:
 
 | User | Clearance | "What is the RTO for payments systems?" |
@@ -176,6 +178,7 @@ databricks-enterprise-rag-assistant/
 │   ├── guardrails.py            # input filter, PII masking, output verification
 │   ├── context_guard.py         # indirect prompt-injection guard for retrieved passages
 │   ├── groundedness_judge.py    # LLM second opinion for borderline groundedness
+│   ├── audit.py                 # append-only audit log rows (hashed question, doc ids, guardrail events)
 │   ├── pii_detectors.py         # regex + optional Presidio PII detectors, span merging
 │   ├── prompting.py             # citation-forcing prompt
 │   ├── assistant.py             # orchestration + MLflow trace spans
