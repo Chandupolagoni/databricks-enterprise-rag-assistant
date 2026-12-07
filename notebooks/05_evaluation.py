@@ -7,7 +7,8 @@
 # MAGIC | Stage | Metrics |
 # MAGIC |---|---|
 # MAGIC | Retriever | hit rate@5, context precision@5, context recall@5, MRR — **keyword vs vector vs hybrid vs hybrid+rerank** |
-# MAGIC | Generator | answer correctness (key facts), citation accuracy, refusal accuracy, lexical groundedness, **LLM-as-judge** faithfulness & relevance |
+# MAGIC | Generator | answer correctness (key facts), citation accuracy, refusal accuracy, lexical groundedness, **LLM-as-judge** faithfulness & relevance, **RAGAS** claim-level faithfulness |
+# MAGIC | Context | **RAGAS** context precision (rank-aware) and context recall of the reference facts |
 # MAGIC
 # MAGIC Everything is logged to MLflow and written to `gold_eval_results` so quality can be tracked run over run.
 
@@ -134,6 +135,29 @@ summary
 
 # COMMAND ----------
 
+# MAGIC %md ### RAGAS metrics: claim-level faithfulness, context precision / recall
+# MAGIC Scored against the chunks the assistant actually sent to the LLM (`retrieved_chunk_ids`), not a fresh
+# MAGIC search, with the golden `expected_facts` as the reference. One judge call per metric and sample; an
+# MAGIC unparsable reply is counted in `ragas_unparsed` instead of scoring 0. Set `use_ragas_lib` to score with
+# MAGIC the `ragas` package instead (`%pip install ragas`).
+
+# COMMAND ----------
+
+from ekb.ragas_metrics import RagasScorer, run_ragas, samples_from_details
+
+dbutils.widgets.dropdown("use_ragas_lib", "false", ["false", "true"])
+chunk_text = {c["chunk_id"]: c["text"] for c in local_chunks}
+ragas_samples = samples_from_details(details, golden, chunk_text)
+ragas_summary, ragas_scores = RagasScorer(judge).evaluate(ragas_samples)
+ragas_df = pd.DataFrame([s.__dict__ for s in ragas_scores])
+if dbutils.widgets.get("use_ragas_lib") == "true":
+    ragas_lib_df = run_ragas(ragas_samples).to_pandas()
+    display(ragas_lib_df)
+display(ragas_df.sort_values("faithfulness"))
+ragas_summary
+
+# COMMAND ----------
+
 with mlflow.start_run(run_name="ekb-eval") as run:
     mlflow.log_params({"llm_endpoint": s.llm_endpoint, "embedding_endpoint": s.embedding_endpoint,
                        "chunk_max_tokens": s.chunk_max_tokens, "chunk_overlap_tokens": s.chunk_overlap_tokens,
@@ -149,10 +173,12 @@ with mlflow.start_run(run_name="ekb-eval") as run:
                        "rrf_best_vector_weight": best_rrf.vector_weight, "rrf_best_k": best_rrf.rrf_k})
     mlflow.log_metrics({"rrf_best_mrr_at5": best_rrf.mrr, "rrf_loo_mrr_at5": rrf_loo["loo_mrr"]})
     mlflow.log_metrics({k: v for k, v in summary.items() if isinstance(v, (int, float))})
+    mlflow.log_metrics({k: v for k, v in ragas_summary.items() if v is not None})
+    mlflow.log_table(ragas_df, "ragas_scores.json")
     mlflow.log_table(pd.DataFrame(details), "eval_details.json")
     run_id = run.info.run_id
 
-details_df = (spark.createDataFrame(pd.DataFrame(details).astype({"cited": str}))
+details_df = (spark.createDataFrame(pd.DataFrame(details).astype({"cited": str, "retrieved_chunk_ids": str}))
               .withColumn("run_id", F.lit(run_id))
               .withColumn("evaluated_at", F.current_timestamp()))
 details_df.write.mode("append").option("mergeSchema", True).saveAsTable(s.table("gold_eval_results"))

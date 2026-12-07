@@ -11,7 +11,7 @@ Generation:
   * answer_correctness  — share of expected key facts (numbers / phrases) present in the answer
   * refusal_accuracy    — out-of-scope / unauthorized questions should be refused
   * LLM-as-judge prompt — JUDGE_PROMPT, run with the judge endpoint for a semantic score
-    (RAGAS or ``mlflow.genai.evaluate`` scorers can be plugged in the same way)
+  * RAGAS metrics      — claim-level faithfulness, context precision/recall in ``ragas_metrics``
 """
 from __future__ import annotations
 
@@ -127,7 +127,7 @@ def evaluate_assistant(assistant, golden: list[dict], users: dict) -> tuple[dict
         details.append({
             "id": g["id"], "question": g["question"], "user_id": g["user_id"], "status": resp.status,
             "answer": resp.answer, "cited": [c.doc_id for c in resp.citations],
-            "groundedness": resp.groundedness,
+            "groundedness": resp.groundedness, "retrieved_chunk_ids": list(resp.retrieved_chunk_ids),
             "correctness": None if should_refuse else answer_correctness(resp.answer, g.get("expected_facts", [])),
             "refusal_ok": refused == should_refuse,
             "citation_ok": None if should_refuse else bool(set(c.doc_id for c in resp.citations) & set(g.get("relevant_doc_ids", []))),
