@@ -42,7 +42,7 @@ A bank with many business units (compliance, operations, wealth management, asse
 | 🕸️ | **Graph expansion (GraphRAG)** | follow `REQUIRES` / `GOVERNED_BY` one hop from the retrieved policies in the validated knowledge graph and add the linked policies' best passage (RBAC-checked, capped); context recall@5 0.962 → 1.000 (multi-doc 0.952 → 1.000) |
 | 🛡️ | **4 guardrails** | input filtration · PII masking · RBAC metadata filtering · output groundedness verification |
 | 📎 | **Citations** | every answer lists doc id, title, section and file path |
-| 📊 | **Evaluation** | hit rate, context precision/recall, MRR, answer correctness, refusal accuracy, LLM-as-judge |
+| 📊 | **Evaluation** | hit rate, context precision/recall, MRR, answer correctness, refusal accuracy, LLM-as-judge, RAGAS faithfulness / context precision / context recall |
 | 🔭 | **Observability** | MLflow Tracing: one span per step (retrieve, rerank, LLM, guardrails) |
 | ⏱️ | **Orchestration** | Databricks Asset Bundle + Job: ingest → chunk → sync index → evaluation quality gate |
 
@@ -141,7 +141,7 @@ Leave-one-out MRR of the tuning procedure is **0.967** — identical to the 1 : 
 
 **End to end (offline, deterministic stand-in LLM, core slice):** refusal accuracy **0.96** · citation accuracy **0.95** · groundedness **1.00**. The stand-in LLM only answers when the context repeats the question's words, so the offline generation gate runs on the core slice; the Databricks run scores all 40.
 
-On Databricks, `05_evaluation` reruns the same set against the real Vector Search index (vector vs hybrid vs hybrid + LLM rerank), adds an **LLM-as-judge** faithfulness and relevance score, logs everything to MLflow and appends to `gold_eval_results`. The job **fails** if hybrid hit rate or refusal accuracy drop below 0.85.
+On Databricks, `05_evaluation` reruns the same set against the real Vector Search index (vector vs hybrid vs hybrid + LLM rerank), adds an **LLM-as-judge** faithfulness and relevance score and **RAGAS** metrics (claim-level faithfulness, context precision/recall scored on the chunks the LLM actually saw), logs everything to MLflow and appends to `gold_eval_results`. The job **fails** if hybrid hit rate or refusal accuracy drop below 0.85.
 
 ---
 
@@ -183,6 +183,7 @@ databricks-enterprise-rag-assistant/
 │   ├── prompting.py             # citation-forcing prompt
 │   ├── assistant.py             # orchestration + MLflow trace spans
 │   ├── evaluation.py            # retriever + generation metrics, LLM judge
+│   ├── ragas_metrics.py         # RAGAS faithfulness, context precision / recall
 │   ├── red_team.py              # red-team scorer: detection / false-positive rate
 │   ├── tuning.py                # RRF weight grid search + leave-one-out check
 │   ├── llm.py                   # Foundation Model API clients (+ test double)

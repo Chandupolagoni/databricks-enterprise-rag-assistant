@@ -26,7 +26,7 @@ Items are picked roughly top to bottom; tick an item (`[x]`) in the same PR that
 - [x] Audit log Delta table: user, question hash, retrieved doc ids, guardrail events, status
 
 ## Evaluation and observability
-- [ ] RAGAS metrics (context precision/recall, faithfulness) as an alternative scorer in `05_evaluation`
+- [x] RAGAS metrics (context precision/recall, faithfulness) as an alternative scorer in `05_evaluation`
 - [ ] `mlflow.genai.evaluate` with built-in scorers
 - [ ] Latency and token-cost tracking per request in the trace attributes
 - [ ] Evaluation trend dashboard query over `gold_eval_results` (Databricks SQL)
