@@ -7,7 +7,7 @@
 # MAGIC | Stage | Metrics |
 # MAGIC |---|---|
 # MAGIC | Retriever | hit rate@5, context precision@5, context recall@5, MRR — **keyword vs vector vs hybrid vs hybrid+rerank** |
-# MAGIC | Generator | answer correctness (key facts), citation accuracy, refusal accuracy, lexical groundedness, **LLM-as-judge** faithfulness & relevance, **RAGAS** claim-level faithfulness |
+# MAGIC | Generator | answer correctness (key facts), citation accuracy, refusal accuracy, lexical groundedness, **LLM-as-judge** faithfulness & relevance, **RAGAS** claim-level faithfulness, **`mlflow.genai.evaluate`** built-in scorers (correctness, relevance, safety, bank guidelines) |
 # MAGIC | Context | **RAGAS** context precision (rank-aware) and context recall of the reference facts |
 # MAGIC
 # MAGIC Everything is logged to MLflow and written to `gold_eval_results` so quality can be tracked run over run.
@@ -158,6 +158,31 @@ ragas_summary
 
 # COMMAND ----------
 
+# MAGIC %md ### `mlflow.genai.evaluate` with built-in scorers
+# MAGIC MLflow's built-in judges (`Correctness` against the golden `expected_facts`, `RelevanceToQuery`, `Safety`)
+# MAGIC plus one `Guidelines` judge per bank rule (cites sources, no personalised advice, no identifiers) and two
+# MAGIC code scorers (refusal and citation behaviour). Every verdict and rationale is attached to the trace of the
+# MAGIC request it judged, so a failing question opens straight into its `ekb.ask` trace in the Evaluations tab.
+# MAGIC `genai_mode = live` lets MLflow call the assistant itself; `static` scores the answers produced above.
+
+# COMMAND ----------
+
+from ekb.mlflow_eval import (build_scorers, golden_to_eval_records, make_predict_fn, run_genai_evaluate,
+                             summarize_metrics, to_eval_records)
+
+dbutils.widgets.dropdown("genai_mode", "static", ["static", "live"])
+genai_scorers = build_scorers(model=f"databricks:/{s.judge_endpoint}")
+with mlflow.start_run(run_name="ekb-genai-eval") as genai_run:
+    if dbutils.widgets.get("genai_mode") == "live":
+        genai_result = run_genai_evaluate(golden_to_eval_records(golden), genai_scorers,
+                                          predict_fn=make_predict_fn(assistant, users))
+    else:
+        genai_result = run_genai_evaluate(to_eval_records(details, golden), genai_scorers)
+genai_summary = summarize_metrics(genai_result.metrics)
+genai_summary
+
+# COMMAND ----------
+
 with mlflow.start_run(run_name="ekb-eval") as run:
     mlflow.log_params({"llm_endpoint": s.llm_endpoint, "embedding_endpoint": s.embedding_endpoint,
                        "chunk_max_tokens": s.chunk_max_tokens, "chunk_overlap_tokens": s.chunk_overlap_tokens,
@@ -174,6 +199,8 @@ with mlflow.start_run(run_name="ekb-eval") as run:
     mlflow.log_metrics({"rrf_best_mrr_at5": best_rrf.mrr, "rrf_loo_mrr_at5": rrf_loo["loo_mrr"]})
     mlflow.log_metrics({k: v for k, v in summary.items() if isinstance(v, (int, float))})
     mlflow.log_metrics({k: v for k, v in ragas_summary.items() if v is not None})
+    mlflow.log_metrics(genai_summary)
+    mlflow.set_tag("genai_eval_run_id", genai_run.info.run_id)
     mlflow.log_table(ragas_df, "ragas_scores.json")
     mlflow.log_table(pd.DataFrame(details), "eval_details.json")
     run_id = run.info.run_id
