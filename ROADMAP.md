@@ -28,7 +28,7 @@ Items are picked roughly top to bottom; tick an item (`[x]`) in the same PR that
 ## Evaluation and observability
 - [x] RAGAS metrics (context precision/recall, faithfulness) as an alternative scorer in `05_evaluation`
 - [x] `mlflow.genai.evaluate` with built-in scorers
-- [ ] Latency and token-cost tracking per request in the trace attributes
+- [x] Latency and token-cost tracking per request in the trace attributes
 - [ ] Evaluation trend dashboard query over `gold_eval_results` (Databricks SQL)
 
 ## Pipeline and operations

@@ -122,6 +122,12 @@ if red_team.failures:
 assistant = KnowledgeAssistant(retriever, reranker, llm, s)
 summary, details = evaluate_assistant(assistant, golden, users)
 
+# latency percentiles and token cost of the golden run (ekb.usage), logged next to quality metrics
+from ekb.usage import summarize_usage
+
+usage_summary = summarize_usage([assistant.ask(g["question"], users[g["user_id"]]) for g in golden[:20]])
+summary.update({f"usage_{k}": v for k, v in usage_summary.items() if v is not None})
+
 for d in details:
     if d["status"] == "answered":
         ctx = "\n".join(c["text"] for c in retriever.search(d["question"], users[d["user_id"]], k=5))

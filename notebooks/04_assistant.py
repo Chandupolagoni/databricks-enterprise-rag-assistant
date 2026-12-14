@@ -96,6 +96,10 @@ class DeltaAuditSink:
               .write.mode("append").saveAsTable(audit_table))
 
 
+from ekb.usage import MeteredLLM
+
+# The generator is metered automatically; wrapping the rewriter and judge clients puts their
+# tokens into the same per-request usage (`ekb.tokens.*`, `ekb.cost_usd` on the root span).
 assistant = KnowledgeAssistant(
     retriever=MetadataAwareRetriever(DatabricksHybridRetriever(s.vs_endpoint, s.vs_index),
                                      catalog_versions=doc_versions),
@@ -103,14 +107,15 @@ assistant = KnowledgeAssistant(
     llm=llm,
     settings=s,
     context_expander=ParentExpander(parents, s.context_max_tokens),
-    query_rewriter=LLMQueryRewriter(llm),
+    query_rewriter=LLMQueryRewriter(MeteredLLM(llm, "query.rewrite")),
     graph_expander=GraphExpander(kg_edges, latest_parents, titles, max_added=2),
     # Regex always runs; Presidio only adds spans. If Presidio fails at request time the regex
     # result is used and a `pii_detector_error:presidio:...` guardrail event is recorded.
     pii_masker=build_masker(use_presidio=dbutils.widgets.get("pii_detector") == "regex+presidio"),
     # Second opinion on unsure answers only (~1 in 40 golden questions); citation and number
     # failures are never overruled, and a judge error keeps the lexical decision.
-    groundedness_judge=GroundednessJudge(DatabricksLLM(s.judge_endpoint, max_tokens=256)),
+    groundedness_judge=GroundednessJudge(MeteredLLM(DatabricksLLM(s.judge_endpoint, max_tokens=256),
+                                                    "guardrail.groundedness_judge")),
     # Indirect prompt injection: segments of retrieved passages that address the model are
     # replaced by a marker (`context_injection:<chunk>:<reasons>:redacted` event); a passage that
     # is mostly instructions is dropped. Use mode="flag" for a shadow rollout.
@@ -131,7 +136,11 @@ def show(question: str, user_id: str):
         print(f"   📎 {c.doc_id} — {c.title} › {c.section}  ({c.path})")
     if r.guardrail_events:
         print("   🛡️", r.guardrail_events)
-    print(f"   groundedness={r.groundedness} latency={r.latency_ms}ms\n")
+    u = r.usage
+    cost = f"${u['cost_usd']:.5f}" if u.get("cost_usd") is not None else "n/a"
+    slowest = max(u["step_ms"], key=u["step_ms"].get) if u.get("step_ms") else "-"
+    print(f"   groundedness={r.groundedness} latency={r.latency_ms}ms (slowest step: {slowest}) "
+          f"tokens={u.get('total_tokens', 0)} cost={cost}\n")
 
 # COMMAND ----------
 
@@ -204,3 +213,21 @@ display(spark.sql(f"""
   SELECT event_date, cat AS guardrail, count(*) AS requests
   FROM {audit_table} LATERAL VIEW explode(guardrail_categories) AS cat
   GROUP BY ALL ORDER BY event_date DESC, requests DESC"""))
+
+# COMMAND ----------
+
+# MAGIC %md ### Latency and token cost per request
+# MAGIC Every `ekb.ask` root span carries `ekb.latency_ms.<step>`, `ekb.latency_ms.total`, `ekb.tokens.*`,
+# MAGIC `ekb.llm_calls` and `ekb.cost_usd` (prices in `ekb.usage.DEFAULT_PRICES` are placeholders, pass your own via
+# MAGIC `KnowledgeAssistant(..., prices=...)`). The `llm.generate` span also sets `mlflow.chat.tokenUsage`.
+
+# COMMAND ----------
+
+import pandas as pd
+
+traces = mlflow.search_traces(max_results=200, return_type="list")      # active ekb-assistant experiment
+roots = [sp for t in traces for sp in t.data.spans if sp.name == "ekb.ask"]
+attrs = pd.DataFrame([sp.attributes for sp in roots])
+cols = [c for c in attrs.columns if c.startswith("ekb.")]
+display(attrs[cols].describe(percentiles=[0.5, 0.95]).T)
+
