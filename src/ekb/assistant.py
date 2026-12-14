@@ -15,7 +15,10 @@
 
 Every step is wrapped in an MLflow trace span when MLflow is installed, so a request can
 be inspected step by step in the MLflow UI (the Databricks-native equivalent of LangSmith
-traces).
+traces). Exactly one span is of type RETRIEVER — ``retrieve.context`` — and it emits the
+PII-masked passages the LLM receives as MLflow Documents, so MLflow's retrieval judges score
+the real prompt context rather than intermediate candidate lists (the search, rerank and
+expansion spans only report ids).
 """
 from __future__ import annotations
 
@@ -25,6 +28,7 @@ from dataclasses import asdict, dataclass, field
 
 from .config import Settings
 from .guardrails import check_input, mask_pii, strip_citations, verify_answer
+from .mlflow_eval import to_retriever_documents
 from .prompting import build_messages
 from .rbac import UserContext
 
@@ -135,7 +139,7 @@ class KnowledgeAssistant:
             events += [f"pii_detector_error:{e}" for e in q_masked.errors]
 
             # [3] RBAC-filtered hybrid retrieval
-            with _span("retrieve.hybrid", "RETRIEVER") as sp:
+            with _span("retrieve.hybrid", "CHAIN") as sp:
                 candidates = self.retriever.search(q_masked.text, user=user, k=self.s.retrieve_k)
                 sp.set_outputs({"n": len(candidates), "ids": [c["chunk_id"] for c in candidates]})
             with _span("rerank", "RERANKER") as sp:
@@ -145,11 +149,11 @@ class KnowledgeAssistant:
                 return self._done(AssistantResponse(self.s.refusal_text, "no_context", guardrail_events=events), t0, root, standalone)
             retrieved_ids = [c["chunk_id"] for c in top]
             if self.context_expander is not None:
-                with _span("context.expand", "RETRIEVER") as sp:
+                with _span("context.expand", "CHAIN") as sp:
                     top = self.context_expander.expand(top)
                     sp.set_outputs({"ids": [c.get("parent_id") or c["chunk_id"] for c in top]})
             if self.graph_expander is not None:
-                with _span("graph.expand", "RETRIEVER") as sp:
+                with _span("graph.expand", "CHAIN") as sp:
                     top = self.graph_expander.expand(q_masked.text, top, user)
                     sp.set_outputs({"links": [c["graph_link"] for c in top if c.get("graph_link")]})
 
@@ -171,6 +175,9 @@ class KnowledgeAssistant:
                 if red.found_pii:
                     events.append(f"pii_masked:{c['chunk_id']}:{','.join(sorted(red.findings))}")
                 safe_chunks.append(dict(c, text=red.text, content=self.mask(c.get("content", "")).text))
+            with _span("retrieve.context", "RETRIEVER") as sp:
+                sp.set_inputs({"query": q_masked.text})
+                sp.set_outputs(to_retriever_documents(safe_chunks))
 
             with _span("llm.generate", "LLM") as sp:
                 raw = self.llm.chat(build_messages(q_masked.text, safe_chunks, self.s.refusal_text))

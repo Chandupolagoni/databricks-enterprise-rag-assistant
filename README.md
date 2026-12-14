@@ -42,7 +42,7 @@ A bank with many business units (compliance, operations, wealth management, asse
 | 🕸️ | **Graph expansion (GraphRAG)** | follow `REQUIRES` / `GOVERNED_BY` one hop from the retrieved policies in the validated knowledge graph and add the linked policies' best passage (RBAC-checked, capped); context recall@5 0.962 → 1.000 (multi-doc 0.952 → 1.000) |
 | 🛡️ | **4 guardrails** | input filtration · PII masking · RBAC metadata filtering · output groundedness verification |
 | 📎 | **Citations** | every answer lists doc id, title, section and file path |
-| 📊 | **Evaluation** | hit rate, context precision/recall, MRR, answer correctness, refusal accuracy, LLM-as-judge, RAGAS faithfulness / context precision / context recall, `mlflow.genai.evaluate` built-in scorers + bank guidelines |
+| 📊 | **Evaluation** | hit rate, context precision/recall, MRR, answer correctness, refusal accuracy, LLM-as-judge, RAGAS faithfulness / context precision / context recall, `mlflow.genai.evaluate` built-in answer + retrieval scorers + bank guidelines |
 | 🔭 | **Observability** | MLflow Tracing: one span per step (retrieve, rerank, LLM, guardrails) |
 | ⏱️ | **Orchestration** | Databricks Asset Bundle + Job: ingest → chunk → sync index → evaluation quality gate |
 
@@ -184,7 +184,7 @@ databricks-enterprise-rag-assistant/
 │   ├── assistant.py             # orchestration + MLflow trace spans
 │   ├── evaluation.py            # retriever + generation metrics, LLM judge
 │   ├── ragas_metrics.py         # RAGAS faithfulness, context precision / recall
-│   ├── mlflow_eval.py           # mlflow.genai.evaluate records, built-in + guideline scorers
+│   ├── mlflow_eval.py           # mlflow.genai.evaluate records, built-in answer/retrieval + guideline scorers
 │   ├── red_team.py              # red-team scorer: detection / false-positive rate
 │   ├── tuning.py                # RRF weight grid search + leave-one-out check
 │   ├── llm.py                   # Foundation Model API clients (+ test double)

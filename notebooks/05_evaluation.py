@@ -164,6 +164,10 @@ ragas_summary
 # MAGIC code scorers (refusal and citation behaviour). Every verdict and rationale is attached to the trace of the
 # MAGIC request it judged, so a failing question opens straight into its `ekb.ask` trace in the Evaluations tab.
 # MAGIC `genai_mode = live` lets MLflow call the assistant itself; `static` scores the answers produced above.
+# MAGIC In live mode the retrieval judges (`RetrievalGroundedness`, `RetrievalRelevance`, `RetrievalSufficiency`) and the
+# MAGIC `context_doc_check` code scorer also run: they read the trace's single `retrieve.context` RETRIEVER span, i.e. the
+# MAGIC PII-masked passages the LLM actually received. `context_doc_check` fails a refusal row if a restricted golden
+# MAGIC document reached the prompt at all (RBAC leak), even when the LLM then declined.
 
 # COMMAND ----------
 
@@ -171,14 +175,15 @@ from ekb.mlflow_eval import (build_scorers, golden_to_eval_records, make_predict
                              summarize_metrics, to_eval_records)
 
 dbutils.widgets.dropdown("genai_mode", "static", ["static", "live"])
-genai_scorers = build_scorers(model=f"databricks:/{s.judge_endpoint}")
+genai_live = dbutils.widgets.get("genai_mode") == "live"
+genai_scorers = build_scorers(model=f"databricks:/{s.judge_endpoint}", retrieval=genai_live)
 with mlflow.start_run(run_name="ekb-genai-eval") as genai_run:
-    if dbutils.widgets.get("genai_mode") == "live":
+    if genai_live:
         genai_result = run_genai_evaluate(golden_to_eval_records(golden), genai_scorers,
                                           predict_fn=make_predict_fn(assistant, users))
     else:
         genai_result = run_genai_evaluate(to_eval_records(details, golden), genai_scorers)
-genai_summary = summarize_metrics(genai_result.metrics)
+genai_summary = summarize_metrics(genai_result.metrics, retrieval=genai_live)
 genai_summary
 
 # COMMAND ----------
