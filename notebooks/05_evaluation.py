@@ -224,6 +224,27 @@ display(details_df.select("id", "user_id", "status", "answer", "cited", "grounde
 
 # COMMAND ----------
 
+# MAGIC %md ### Trend across runs (Databricks SQL views)
+# MAGIC `gold_eval_trend` compares every metric with the mean of up to five earlier runs over the same number of
+# MAGIC golden questions, so a slide that stays above the fixed gate below is still flagged as `regressed`.
+# MAGIC `gold_eval_question_flips` lists the questions broken or fixed since the previous run. For a dashboard: line
+# MAGIC chart on `gold_eval_trend` with x = `run_ts`, y = `value`, series = `metric`, plus a SQL alert on
+# MAGIC `verdict IN ('regressed', 'below_floor')`.
+
+# COMMAND ----------
+
+from ekb.eval_trends import trend_view_statements
+
+for stmt in trend_view_statements(s):
+    spark.sql(stmt)
+trend_now = spark.table(s.table("gold_eval_trend")).where(F.col("run_id") == run_id)
+display(trend_now.orderBy("metric"))
+display(spark.table(s.table("gold_eval_question_flips")).orderBy("change", "id"))
+for r in trend_now.where("verdict = 'regressed'").collect():
+    print(f"WARNING {r.metric} regressed: {r.value} vs baseline {r.baseline}")
+
+# COMMAND ----------
+
 # Quality gate for the scheduled job: fail the run if retrieval or refusals regress.
 hybrid = reports[1]
 assert hybrid.hit_rate >= 0.85, f"hybrid hit_rate dropped to {hybrid.hit_rate}"

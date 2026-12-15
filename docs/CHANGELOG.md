@@ -2,6 +2,10 @@
 
 All notable changes to this project. Newest first.
 
+## 2026-12-15 — Evaluation trend and regression views for Databricks SQL
+- `ekb.eval_trends` generates two views over `gold_eval_results`: `gold_eval_trend` (run × metric with previous value, rolling five-run baseline, delta and an `ok` / `regressed` / `below_floor` / `no_baseline` verdict) and `gold_eval_question_flips` (questions broken or fixed since the previous run). Notebook 05 refreshes and displays both after each run.
+- Why: the quality gate only checks fixed floors, so a metric could slide from 0.98 to 0.86 without anyone noticing, and finding the responsible questions meant diffing MLflow tables by hand. Runs with a different golden-set size are not compared, because harder questions lower the averages on their own. 9 new tests run the real SQL on SQLite.
+
 ## 2026-12-14 — Per-request latency and token-cost tracking in the trace
 - `ekb.usage`: a `RequestUsage` per `ask()` (context var) collects wall-clock ms per traced step and the prompt/completion tokens of every LLM call through `MeteredLLM` (endpoint-reported `usage` from `DatabricksLLM.last_usage`, otherwise a chars/4 estimate flagged `estimated`), priced per model (`DEFAULT_PRICES`, placeholders, overridable with `prices=`); an unpriced model makes the cost unknown rather than undercounted. The assistant meters the generator automatically, sets flat `ekb.latency_ms.*`, `ekb.tokens.*`, `ekb.llm_calls`, `ekb.cost_usd` attributes on the root span and `mlflow.chat.tokenUsage` on `llm.generate`, and returns `AssistantResponse.usage`. `summarize_usage` gives p50/p95 latency and cost per 1k requests; notebook 04 meters the rewriter and judge and tabulates trace attributes, notebook 05 logs `usage_*` metrics.
 - Why: only one end-to-end `latency_ms` existed, with no token counts, so a slow request could not be attributed to a step and FinOps could not see what the assistant costs per request or which add-ons (rewriter, judge) drive spend. Offline golden run (40 questions, 38 reach the LLM): ~498 tokens/request on average. 8 new tests (194 total).

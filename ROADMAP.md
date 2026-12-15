@@ -29,7 +29,7 @@ Items are picked roughly top to bottom; tick an item (`[x]`) in the same PR that
 - [x] RAGAS metrics (context precision/recall, faithfulness) as an alternative scorer in `05_evaluation`
 - [x] `mlflow.genai.evaluate` with built-in scorers
 - [x] Latency and token-cost tracking per request in the trace attributes
-- [ ] Evaluation trend dashboard query over `gold_eval_results` (Databricks SQL)
+- [x] Evaluation trend dashboard query over `gold_eval_results` (Databricks SQL)
 
 ## Pipeline and operations
 - [ ] Incremental ingestion: detect new / changed / deleted documents by `content_sha256` and re-chunk only those

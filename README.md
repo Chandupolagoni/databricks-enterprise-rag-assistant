@@ -145,6 +145,8 @@ Leave-one-out MRR of the tuning procedure is **0.967** — identical to the 1 : 
 
 On Databricks, `05_evaluation` reruns the same set against the real Vector Search index (vector vs hybrid vs hybrid + LLM rerank), adds an **LLM-as-judge** faithfulness and relevance score and **RAGAS** metrics (claim-level faithfulness, context precision/recall scored on the chunks the LLM actually saw), logs everything to MLflow and appends to `gold_eval_results`. The job **fails** if hybrid hit rate or refusal accuracy drop below 0.85.
 
+Slower slides show up in two Databricks SQL views (`eval_trends.py`): **`gold_eval_trend`** compares each answer-quality metric with the mean of up to five earlier runs and marks it `regressed` when it drops by more than its tolerance, and **`gold_eval_question_flips`** lists the questions broken or fixed since the previous run.
+
 ---
 
 ## 🧰 Tech stack
@@ -187,6 +189,7 @@ databricks-enterprise-rag-assistant/
 │   ├── evaluation.py            # retriever + generation metrics, LLM judge
 │   ├── ragas_metrics.py         # RAGAS faithfulness, context precision / recall
 │   ├── mlflow_eval.py           # mlflow.genai.evaluate records, built-in answer/retrieval + guideline scorers
+│   ├── eval_trends.py           # Databricks SQL views: metric trend vs baseline, question flips
 │   ├── red_team.py              # red-team scorer: detection / false-positive rate
 │   ├── tuning.py                # RRF weight grid search + leave-one-out check
 │   ├── llm.py                   # Foundation Model API clients (+ test double)
