@@ -97,6 +97,8 @@ flowchart LR
 
 Every request, refusals included, is written to the append-only `gold_audit_log` Delta table (`audit.AuditLogger`): user, keyed HMAC hash of the question (no question or answer text), retrieved and cited document ids, guardrail events and categories, status and latency — so an access review can show which documents each user received.
 
+Each request also records **latency per step and token cost** (`usage.RequestUsage`): `ekb.latency_ms.<step>`, `ekb.tokens.*` and `ekb.cost_usd` are set on the root trace span and returned as `AssistantResponse.usage`; the rewriter and judge are counted too when their clients are wrapped in `usage.MeteredLLM`.
+
 Example — same question, two employees:
 
 | User | Clearance | "What is the RTO for payments systems?" |

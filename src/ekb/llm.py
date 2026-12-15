@@ -34,6 +34,7 @@ class DatabricksLLM:
         self.endpoint = endpoint
         self.temperature = temperature
         self.max_tokens = max_tokens
+        self.last_usage: dict | None = None   # endpoint-reported tokens of the last call (read by MeteredLLM)
         if client is None:
             from databricks.sdk import WorkspaceClient
 
@@ -44,6 +45,9 @@ class DatabricksLLM:
         resp = self.client.chat.completions.create(
             model=self.endpoint, messages=messages,
             temperature=self.temperature, max_tokens=self.max_tokens)
+        u = getattr(resp, "usage", None)
+        self.last_usage = ({"prompt_tokens": getattr(u, "prompt_tokens", None),
+                            "completion_tokens": getattr(u, "completion_tokens", None)} if u else None)
         return resp.choices[0].message.content or ""
 
     def complete(self, prompt: str) -> str:

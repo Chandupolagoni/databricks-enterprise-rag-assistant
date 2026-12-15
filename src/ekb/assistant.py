@@ -19,6 +19,12 @@ traces). Exactly one span is of type RETRIEVER — ``retrieve.context`` — and 
 PII-masked passages the LLM receives as MLflow Documents, so MLflow's retrieval judges score
 the real prompt context rather than intermediate candidate lists (the search, rerank and
 expansion spans only report ids).
+
+Each request also gets a ``usage.RequestUsage``: per-step wall-clock ms and the tokens and
+cost of every LLM call (generator always; rewriter / judge too when their clients are wrapped
+in ``usage.MeteredLLM``). It is returned as ``AssistantResponse.usage`` and set as flat
+``ekb.*`` attributes on the root span, so slow or expensive requests can be found in the
+trace table without opening each trace.
 """
 from __future__ import annotations
 
@@ -31,6 +37,7 @@ from .guardrails import check_input, mask_pii, strip_citations, verify_answer
 from .mlflow_eval import to_retriever_documents
 from .prompting import build_messages
 from .rbac import UserContext
+from .usage import MeteredLLM, RequestUsage, StepTimer, current_usage
 
 try:  # optional dependency
     import mlflow
@@ -54,6 +61,13 @@ except Exception:  # pragma: no cover
         yield _Noop()
 
 
+@contextlib.contextmanager
+def _step(name: str, span_type: str = "UNKNOWN"):
+    """A traced step whose wall-clock time is also added to the current ``RequestUsage``."""
+    with StepTimer(name), _span(name, span_type) as sp:
+        yield sp
+
+
 @dataclass
 class Citation:
     doc_id: str
@@ -73,6 +87,7 @@ class AssistantResponse:
     latency_ms: int = 0
     standalone_question: str | None = None   # set when a follow-up was rewritten; store it in history
     audit_request_id: str | None = None      # id of the audit-log row, when an audit logger is set
+    usage: dict = field(default_factory=dict)  # tokens, cost_usd, step_ms (see usage.RequestUsage.summary)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -81,11 +96,13 @@ class AssistantResponse:
 class KnowledgeAssistant:
     def __init__(self, retriever, reranker, llm, settings: Settings | None = None, context_expander=None,
                  query_rewriter=None, graph_expander=None, pii_masker=None,
-                 groundedness_judge=None, context_guard=None, audit_logger=None):
+                 groundedness_judge=None, context_guard=None, audit_logger=None, prices=None):
         self.retriever = retriever
         self.reranker = reranker
-        self.llm = llm
         self.s = settings or Settings()
+        # the generator is always metered; pass MeteredLLM-wrapped rewriter / judge clients to count them too
+        self.llm = llm if isinstance(llm, MeteredLLM) else MeteredLLM(llm, "llm.generate")
+        self.prices = prices                          # {model: (usd_per_1M_in, usd_per_1M_out)}; None → defaults
         self.context_expander = context_expander     # e.g. parent_child.ParentExpander
         self.query_rewriter = query_rewriter         # e.g. query_rewrite.LLMQueryRewriter
         self.graph_expander = graph_expander         # e.g. graph_retrieval.GraphExpander
@@ -98,7 +115,12 @@ class KnowledgeAssistant:
         """Answer ``question``. ``history`` is the prior chat as ``[{"role", "content"}]``;
         with a ``query_rewriter`` set, follow-ups are rewritten into standalone questions.
         Every outcome, refusals included, is written to the audit log when one is set."""
-        resp = self._answer(question, user, history)
+        usage = RequestUsage(**({"prices": self.prices} if self.prices is not None else {}))
+        token = usage.activate()
+        try:
+            resp = self._answer(question, user, history)
+        finally:
+            RequestUsage.deactivate(token)
         if self.audit_logger is not None:
             resp.audit_request_id = self.audit_logger.log(question, user, resp).request_id
         return resp
@@ -110,7 +132,7 @@ class KnowledgeAssistant:
             root.set_inputs({"question": question, "user_id": user.user_id})
 
             # [1] input filtration
-            with _span("guardrail.input", "GUARDRAIL") as sp:
+            with _step("guardrail.input", "GUARDRAIL") as sp:
                 check = check_input(question)
                 sp.set_outputs({"allowed": check.allowed, "reasons": check.reasons})
             if not check.allowed:
@@ -120,7 +142,7 @@ class KnowledgeAssistant:
 
             standalone = None
             if self.query_rewriter is not None and history:
-                with _span("query.rewrite", "PARSER") as sp:
+                with _step("query.rewrite", "PARSER") as sp:
                     rw = self.query_rewriter.rewrite(question, history)
                     sp.set_outputs({"question": rw.question, "rewritten": rw.rewritten, "method": rw.method,
                                     "reasons": rw.reasons})
@@ -139,27 +161,27 @@ class KnowledgeAssistant:
             events += [f"pii_detector_error:{e}" for e in q_masked.errors]
 
             # [3] RBAC-filtered hybrid retrieval
-            with _span("retrieve.hybrid", "CHAIN") as sp:
+            with _step("retrieve.hybrid", "CHAIN") as sp:
                 candidates = self.retriever.search(q_masked.text, user=user, k=self.s.retrieve_k)
                 sp.set_outputs({"n": len(candidates), "ids": [c["chunk_id"] for c in candidates]})
-            with _span("rerank", "RERANKER") as sp:
+            with _step("rerank", "RERANKER") as sp:
                 top = self.reranker.rerank(q_masked.text, candidates, top_n=self.s.rerank_top_n)
                 sp.set_outputs({"ids": [c["chunk_id"] for c in top]})
             if not top:
                 return self._done(AssistantResponse(self.s.refusal_text, "no_context", guardrail_events=events), t0, root, standalone)
             retrieved_ids = [c["chunk_id"] for c in top]
             if self.context_expander is not None:
-                with _span("context.expand", "CHAIN") as sp:
+                with _step("context.expand", "CHAIN") as sp:
                     top = self.context_expander.expand(top)
                     sp.set_outputs({"ids": [c.get("parent_id") or c["chunk_id"] for c in top]})
             if self.graph_expander is not None:
-                with _span("graph.expand", "CHAIN") as sp:
+                with _step("graph.expand", "CHAIN") as sp:
                     top = self.graph_expander.expand(q_masked.text, top, user)
                     sp.set_outputs({"links": [c["graph_link"] for c in top if c.get("graph_link")]})
 
             # indirect prompt injection: instructions planted inside retrieved documents
             if self.context_guard is not None:
-                with _span("guardrail.context", "GUARDRAIL") as sp:
+                with _step("guardrail.context", "GUARDRAIL") as sp:
                     scan = self.context_guard.scan(top)
                     sp.set_outputs({"findings": [f.event for f in scan.findings]})
                 events += scan.events
@@ -175,13 +197,20 @@ class KnowledgeAssistant:
                 if red.found_pii:
                     events.append(f"pii_masked:{c['chunk_id']}:{','.join(sorted(red.findings))}")
                 safe_chunks.append(dict(c, text=red.text, content=self.mask(c.get("content", "")).text))
-            with _span("retrieve.context", "RETRIEVER") as sp:
+            with _step("retrieve.context", "RETRIEVER") as sp:
                 sp.set_inputs({"query": q_masked.text})
                 sp.set_outputs(to_retriever_documents(safe_chunks))
 
-            with _span("llm.generate", "LLM") as sp:
+            with _step("llm.generate", "LLM") as sp:
                 raw = self.llm.chat(build_messages(q_masked.text, safe_chunks, self.s.refusal_text))
                 sp.set_outputs({"raw": raw})
+                u = current_usage()
+                if u is not None and u.calls:
+                    c = u.calls[-1]
+                    sp.set_attributes({"mlflow.chat.tokenUsage": {
+                        "input_tokens": c.prompt_tokens, "output_tokens": c.completion_tokens,
+                        "total_tokens": c.prompt_tokens + c.completion_tokens},
+                        "ekb.tokens.estimated": c.estimated, "ekb.model": c.model})
 
             if strip_citations(raw).strip().rstrip(".") == self.s.refusal_text.rstrip("."):
                 return self._done(AssistantResponse(self.s.refusal_text, "no_context",
@@ -189,12 +218,12 @@ class KnowledgeAssistant:
                                                     retrieved_chunk_ids=retrieved_ids), t0, root, standalone)
 
             # [4] output verification
-            with _span("guardrail.output", "GUARDRAIL") as sp:
+            with _step("guardrail.output", "GUARDRAIL") as sp:
                 v = verify_answer(raw, safe_chunks, self.s.min_groundedness)
                 sp.set_outputs(asdict(v))
             passed = v.passed
             if self.groundedness_judge is not None:
-                with _span("guardrail.groundedness_judge", "GUARDRAIL") as sp:
+                with _step("guardrail.groundedness_judge", "GUARDRAIL") as sp:
                     jd = self.groundedness_judge.review(q_masked.text, raw, safe_chunks, v)
                     sp.set_outputs(asdict(jd))
                 if jd.consulted:
@@ -216,7 +245,12 @@ class KnowledgeAssistant:
 
     @staticmethod
     def _done(resp: AssistantResponse, t0: float, root, standalone: str | None = None) -> AssistantResponse:
-        resp.latency_ms = int((time.perf_counter() - t0) * 1000)
+        total_ms = (time.perf_counter() - t0) * 1000
+        resp.latency_ms = int(total_ms)
         resp.standalone_question = standalone
+        u = current_usage()
+        if u is not None:
+            resp.usage = u.summary()
+            root.set_attributes(u.to_trace_attributes(total_ms))
         root.set_outputs({"status": resp.status, "answer": resp.answer, "groundedness": resp.groundedness})
         return resp
