@@ -32,7 +32,7 @@ Items are picked roughly top to bottom; tick an item (`[x]`) in the same PR that
 - [x] Evaluation trend dashboard query over `gold_eval_results` (Databricks SQL)
 
 ## Pipeline and operations
-- [ ] Incremental ingestion: detect new / changed / deleted documents by `content_sha256` and re-chunk only those
+- [x] Incremental ingestion: detect new / changed / deleted documents by `content_sha256` and re-chunk only those
 - [ ] Auto Loader (`cloudFiles`) stream from the landing volume into `bronze_documents`
 - [ ] Data quality expectations on Silver tables (no empty chunks, every chunk has an `acl_tag`)
 - [ ] Unity Catalog row filter on `silver_chunks` mirroring the RBAC rules for SQL access
