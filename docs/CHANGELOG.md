@@ -2,6 +2,10 @@
 
 All notable changes to this project. Newest first.
 
+## 2026-12-15 — Incremental parsing and chunking
+- `ekb.incremental`: `plan_changes` compares the Bronze manifest with `silver_ingest_state` (file hash, governance-metadata hash, chunking-pipeline hash) and returns new / changed / deleted documents; notebook 02 parses and chunks only those and swaps them into the silver tables with one `replaceWhere` commit per table. `full_refresh=true` rebuilds everything. A run where more than 30% of the documents vanished is refused.
+- Why: every run rewrote all chunks, so Change Data Feed made the Vector Search index re-embed the whole corpus for a single edited policy. Content hashes alone would also have missed reclassifications: a document moved from `public` to `confidential` has identical bytes, but its chunks need a new `acl_tag`. 9 new tests (212 total), one of which checks that the incremental result equals a full rebuild.
+
 ## 2026-12-15 — Evaluation trend and regression views for Databricks SQL
 - `ekb.eval_trends` generates two views over `gold_eval_results`: `gold_eval_trend` (run × metric with previous value, rolling five-run baseline, delta and an `ok` / `regressed` / `below_floor` / `no_baseline` verdict) and `gold_eval_question_flips` (questions broken or fixed since the previous run). Notebook 05 refreshes and displays both after each run.
 - Why: the quality gate only checks fixed floors, so a metric could slide from 0.98 to 0.86 without anyone noticing, and finding the responsible questions meant diffing MLflow tables by hand. Runs with a different golden-set size are not compared, because harder questions lower the averages on their own. 9 new tests run the real SQL on SQLite.

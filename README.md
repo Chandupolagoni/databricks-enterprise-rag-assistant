@@ -79,7 +79,7 @@ flowchart LR
 
 **In simple words**
 1. Documents land in a Unity Catalog **volume** and are loaded as bytes, with their business unit, category and access level, into `bronze_documents`.
-2. Each format is parsed into sections → `silver_documents`.
+2. Each format is parsed into sections → `silver_documents`. Only documents whose bytes, governance metadata or chunking pipeline changed since the last run are reprocessed (`incremental.py`), so the index re-embeds just those.
 3. Sections are cut into **chunks** (semantic + sliding window). Every chunk carries an `acl_tag` like `compliance:confidential`.
 4. A **Vector Search Delta Sync index** embeds the chunks with `databricks-gte-large-en` and stays in sync through Change Data Feed.
 5. A question passes the input guardrail, is searched with **hybrid search filtered to the user's entitlements**, reranked, PII-masked, answered by the LLM, then verified for groundedness before it is returned with citations.
@@ -172,6 +172,7 @@ databricks-enterprise-rag-assistant/
 │   ├── chunking.py              # hybrid chunking (semantic + sliding window)
 │   ├── retrieval.py             # BM25, RRF fusion, local + Databricks hybrid retrievers
 │   ├── rerank.py                # lexical + LLM rerankers
+│   ├── incremental.py           # change plan: new / changed / deleted documents
 │   ├── parent_child.py          # small-to-big: chunk → parent passage expansion
 │   ├── query_rewrite.py         # follow-up question → standalone question
 │   ├── metadata_boost.py        # latest-version preference + category filter

@@ -6,6 +6,9 @@
 # MAGIC 2. **Hybrid chunking**: structure-aware → semantic split on long sections (sentence-embedding breakpoints from `databricks-gte-large-en`) → sliding window with overlap → `silver_chunks`.
 # MAGIC 3. Every chunk inherits its document's governance metadata and gets an `acl_tag` used by RBAC filtering.
 # MAGIC
+# MAGIC Runs are **incremental**: only new, changed and deleted documents are touched (`ekb.incremental`), so the index does
+# MAGIC not re-embed unchanged chunks. Set `full_refresh` to `true` to rebuild everything.
+# MAGIC
 # MAGIC `silver_chunks` has Change Data Feed enabled — it is the source of the Vector Search Delta Sync index.
 
 # COMMAND ----------
@@ -25,6 +28,7 @@ from pyspark.sql import functions as F
 
 from ekb.chunking import hashing_embed, hybrid_chunk
 from ekb.config import Settings
+from ekb.incremental import document_state, pipeline_hash, plan_changes, replace_where
 from ekb.parent_child import assign_parents
 from ekb.parsing import parse_bytes
 from ekb.pipeline import chunk_row_metadata
@@ -32,7 +36,50 @@ from ekb.pipeline import chunk_row_metadata
 dbutils.widgets.text("catalog", "workspace")
 dbutils.widgets.text("schema", "ekb")
 dbutils.widgets.dropdown("semantic_embedder", "gte", ["gte", "hashing"])
+dbutils.widgets.dropdown("full_refresh", "false", ["false", "true"])
 s = Settings.from_env(catalog=dbutils.widgets.get("catalog"), schema=dbutils.widgets.get("schema"))
+
+# COMMAND ----------
+
+# MAGIC %md ### What changed since the last successful run?
+# MAGIC Compares file hash, governance metadata and chunking pipeline with `silver_ingest_state`. A reclassified document
+# MAGIC is reprocessed even though its bytes are identical, because its chunks need a new `acl_tag`.
+
+# COMMAND ----------
+
+bronze = spark.table(s.table("bronze_documents"))
+state_table = s.table("silver_ingest_state")
+silver_tables = [s.table("silver_documents"), s.chunks_table, s.table("silver_parents")]
+
+semantic_embedder = dbutils.widgets.get("semantic_embedder")
+embedder_id = s.embedding_endpoint if semantic_embedder == "gte" else semantic_embedder
+full_refresh = (dbutils.widgets.get("full_refresh") == "true"
+                or not all(spark.catalog.tableExists(t) for t in [state_table, *silver_tables]))
+
+current_state = document_state((r.asDict() for r in bronze.drop("content").collect()), pipeline_hash(s, embedder_id))
+previous_state = [] if full_refresh else [r.asDict() for r in spark.table(state_table).collect()]
+stored_ids = [] if full_refresh else [r.doc_id for r in spark.table(silver_tables[0]).select("doc_id").distinct().collect()]
+plan = plan_changes(current_state, previous_state, stored_ids)
+print("full refresh:" if full_refresh else "incremental:", plan.summary())
+for doc_id, reasons in plan.changed.items():
+    print(f"  {doc_id}: {', '.join(reasons)} changed")
+
+
+def write_silver(df, table):
+    """Full refresh: overwrite the table. Incremental: swap only the planned documents, in one Delta commit."""
+    writer = df.write.mode("overwrite")
+    if full_refresh:
+        (writer.option("overwriteSchema", True).option("delta.enableChangeDataFeed", "true")
+         .saveAsTable(table))
+    elif not plan.is_empty:
+        writer.option("replaceWhere", replace_where(plan.to_replace)).saveAsTable(table)
+
+
+def rows_to_df(rows, table):
+    """Rows -> DataFrame; with only deletions there are no rows, so borrow the table's schema."""
+    if not rows:
+        return spark.table(table).limit(0)
+    return spark.createDataFrame(pd.DataFrame(rows)).withColumn("chunked_at", F.current_timestamp())
 
 # COMMAND ----------
 
@@ -40,7 +87,7 @@ s = Settings.from_env(catalog=dbutils.widgets.get("catalog"), schema=dbutils.wid
 
 # COMMAND ----------
 
-bronze = spark.table(s.table("bronze_documents"))
+todo = bronze.where(F.col("doc_id").isin(plan.to_process))
 
 def parse_partition(it):
     for pdf in it:
@@ -55,11 +102,11 @@ def parse_partition(it):
         yield pd.DataFrame(out, columns=["doc_id", "parsed_title", "sections", "full_text", "n_chars", "parse_error"])
 
 schema = "doc_id string, parsed_title string, sections array<struct<heading:string,text:string>>, full_text string, n_chars int, parse_error string"
-parsed = bronze.select("doc_id", "title", "file_format", "content").mapInPandas(parse_partition, schema)
+parsed = todo.select("doc_id", "title", "file_format", "content").mapInPandas(parse_partition, schema)
 
-silver_docs = (bronze.drop("content").join(parsed, "doc_id")
+silver_docs = (todo.drop("content").join(parsed, "doc_id")
                .withColumn("parsed_at", F.current_timestamp()))
-silver_docs.write.mode("overwrite").option("overwriteSchema", True).saveAsTable(s.table("silver_documents"))
+write_silver(silver_docs, s.table("silver_documents"))
 
 display(spark.table(s.table("silver_documents"))
         .select("doc_id", "file_format", "n_chars", F.size("sections").alias("n_sections"), "parse_error"))
@@ -85,13 +132,14 @@ assert errors == 0, f"{errors} documents failed to parse — see parse_error"
 
 from ekb.parsing import ParsedDocument, Section
 
-if dbutils.widgets.get("semantic_embedder") == "gte":
+if semantic_embedder == "gte":
     from ekb.llm import DatabricksEmbedder
     embed = DatabricksEmbedder(s.embedding_endpoint)
 else:
     embed = hashing_embed
 
-docs = spark.table(s.table("silver_documents")).where("parse_error IS NULL").toPandas()
+docs = (spark.table(s.table("silver_documents"))
+        .where(F.col("parse_error").isNull() & F.col("doc_id").isin(plan.to_process)).toPandas())
 rows = []
 for d in docs.itertuples():
     doc = ParsedDocument(d.doc_id, d.title, d.file_format,
@@ -106,21 +154,14 @@ for d in docs.itertuples():
 # (sets parent_id on every chunk row). Children are indexed, parents are sent to the LLM.
 parents = assign_parents(rows, s.parent_max_tokens)
 
-chunks_df = (spark.createDataFrame(pd.DataFrame(rows))
-             .withColumn("chunked_at", F.current_timestamp()))
-
-(chunks_df.write.mode("overwrite").option("overwriteSchema", True)
- .option("delta.enableChangeDataFeed", "true")
- .saveAsTable(s.chunks_table))
-
+write_silver(rows_to_df(rows, s.chunks_table), s.chunks_table)
 spark.sql(f"ALTER TABLE {s.chunks_table} SET TBLPROPERTIES (delta.enableChangeDataFeed = true)")
-print(f"{len(rows)} chunks from {len(docs)} documents")
+write_silver(rows_to_df(parents, s.table("silver_parents")), s.table("silver_parents"))
+print(f"{len(rows)} chunks and {len(parents)} parent passages written for {len(docs)} documents")
 
-(spark.createDataFrame(pd.DataFrame(parents))
- .withColumn("chunked_at", F.current_timestamp())
- .write.mode("overwrite").option("overwriteSchema", True)
- .saveAsTable(s.table("silver_parents")))
-print(f"{len(parents)} parent passages → {s.table('silver_parents')}")
+# Saved last: if anything above fails, the next run sees the old state and repeats the same documents.
+(spark.createDataFrame(pd.DataFrame(current_state)).write.mode("overwrite").option("overwriteSchema", True)
+ .saveAsTable(state_table))
 
 # COMMAND ----------
 
