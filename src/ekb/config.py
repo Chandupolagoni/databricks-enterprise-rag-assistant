@@ -12,6 +12,7 @@ class Settings:
     catalog: str = "workspace"
     schema: str = "ekb"
     volume: str = "raw_docs"
+    checkpoint_volume: str = "checkpoints"   # Auto Loader schema + stream checkpoints
 
     # Model serving endpoints (Databricks Foundation Model APIs).
     # Swap llm_endpoint to e.g. a Claude Sonnet endpoint where your workspace has it.
@@ -53,6 +54,10 @@ class Settings:
     @property
     def volume_path(self) -> str:
         return f"/Volumes/{self.catalog}/{self.schema}/{self.volume}"
+
+    @property
+    def checkpoint_path(self) -> str:
+        return f"/Volumes/{self.catalog}/{self.schema}/{self.checkpoint_volume}"
 
     @property
     def chunks_table(self) -> str:
