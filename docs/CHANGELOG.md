@@ -2,6 +2,10 @@
 
 All notable changes to this project. Newest first.
 
+## 2026-12-19 — Auto Loader stream from the landing volume into Bronze
+- `ekb.autoloader`: notebook 01 now reads the volume with Auto Loader (`cloudFiles`, `binaryFile`, `allowOverwrites`, `availableNow`, checkpoint in its own `checkpoints` volume). `plan_bronze_batch` decides per micro-batch which files are merged into `bronze_documents` by `doc_id` and which go to `bronze_quarantine` (`no_metadata`, `unsupported_format`, `format_mismatch`, `empty_file`, `too_large`); the latest copy of a path wins, and unchanged bytes + metadata are skipped. `bronze_merge_sql` never lets a replayed older file overwrite a newer one; `metadata_refresh_sql` applies reclassifications and `deleted_paths` removes files gone from the volume, refusing a mass deletion. `ingest_mode=batch` keeps the full reload. A quarantined file is picked up again once it is re-uploaded after its metadata row is added.
+- Why: every run re-read the bytes of every file and overwrote the whole of Bronze even when one policy was added, and a single file without metadata failed the job after Bronze had already been replaced. 9 new tests (221 total); the real corpus lands with 0 quarantined files.
+
 ## 2026-12-15 — Incremental parsing and chunking
 - `ekb.incremental`: `plan_changes` compares the Bronze manifest with `silver_ingest_state` (file hash, governance-metadata hash, chunking-pipeline hash) and returns new / changed / deleted documents; notebook 02 parses and chunks only those and swaps them into the silver tables with one `replaceWhere` commit per table. `full_refresh=true` rebuilds everything. A run where more than 30% of the documents vanished is refused.
 - Why: every run rewrote all chunks, so Change Data Feed made the Vector Search index re-embed the whole corpus for a single edited policy. Content hashes alone would also have missed reclassifications: a document moved from `public` to `confidential` has identical bytes, but its chunks need a new `acl_tag`. 9 new tests (212 total), one of which checks that the incremental result equals a full rebuild.
