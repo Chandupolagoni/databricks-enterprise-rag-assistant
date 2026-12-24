@@ -5,6 +5,8 @@
 # MAGIC 1. **Parse** each binary document with the parser for its format (`pdfplumber`, `python-docx`, `BeautifulSoup`) → `silver_documents`.
 # MAGIC 2. **Hybrid chunking**: structure-aware → semantic split on long sections (sentence-embedding breakpoints from `databricks-gte-large-en`) → sliding window with overlap → `silver_chunks`.
 # MAGIC 3. Every chunk inherits its document's governance metadata and gets an `acl_tag` used by RBAC filtering.
+# MAGIC 4. **Data quality** (`ekb.data_quality`): empty chunks go to `silver_chunks_quarantine`; a missing or inconsistent `acl_tag`
+# MAGIC    fails the run before anything is written, and the same rules are enforced by Delta `CHECK` constraints.
 # MAGIC
 # MAGIC Runs are **incremental**: only new, changed and deleted documents are touched (`ekb.incremental`), so the index does
 # MAGIC not re-embed unchanged chunks. Set `full_refresh` to `true` to rebuild everything.
@@ -28,6 +30,15 @@ from pyspark.sql import functions as F
 
 from ekb.chunking import hashing_embed, hybrid_chunk
 from ekb.config import Settings
+from ekb.data_quality import (
+    CHUNK_EXPECTATIONS,
+    PARENT_EXPECTATIONS,
+    DataQualityError,
+    check_parent_links,
+    constraint_sql,
+    validate_rows,
+    violations_sql,
+)
 from ekb.incremental import document_state, pipeline_hash, plan_changes, replace_where
 from ekb.parent_child import assign_parents
 from ekb.parsing import parse_bytes
@@ -154,10 +165,30 @@ for d in docs.itertuples():
 # (sets parent_id on every chunk row). Children are indexed, parents are sent to the LLM.
 parents = assign_parents(rows, s.parent_max_tokens)
 
+# Data quality gate: validate before writing, so a governance error never reaches the index.
+chunk_dq = validate_rows(rows, CHUNK_EXPECTATIONS)
+parent_dq = validate_rows(parents, PARENT_EXPECTATIONS, "silver_parents", "parent_id")
+link_problems = check_parent_links(rows, parents)
+print(chunk_dq.summary())
+print(parent_dq.summary())
+chunk_dq.raise_on_failure()
+parent_dq.raise_on_failure()
+if link_problems:
+    raise DataQualityError(f"chunk -> parent integrity: {link_problems}")
+if chunk_dq.quarantined:
+    (spark.createDataFrame(pd.DataFrame(chunk_dq.quarantined)).withColumn("quarantined_at", F.current_timestamp())
+     .write.mode("append").option("mergeSchema", True).saveAsTable(s.table("silver_chunks_quarantine")))
+rows = chunk_dq.kept
+
 write_silver(rows_to_df(rows, s.chunks_table), s.chunks_table)
 spark.sql(f"ALTER TABLE {s.chunks_table} SET TBLPROPERTIES (delta.enableChangeDataFeed = true)")
 write_silver(rows_to_df(parents, s.table("silver_parents")), s.table("silver_parents"))
 print(f"{len(rows)} chunks and {len(parents)} parent passages written for {len(docs)} documents")
+
+# Re-applied every run (idempotent): a full refresh with overwriteSchema replaces the table definition.
+for table, expectations in [(s.chunks_table, CHUNK_EXPECTATIONS), (s.table("silver_parents"), PARENT_EXPECTATIONS)]:
+    for stmt in constraint_sql(table, expectations):
+        spark.sql(stmt)
 
 # Saved last: if anything above fails, the next run sees the old state and repeats the same documents.
 (spark.createDataFrame(pd.DataFrame(current_state)).write.mode("overwrite").option("overwriteSchema", True)
@@ -173,3 +204,12 @@ display(spark.table(s.chunks_table)
 # COMMAND ----------
 
 display(spark.table(s.chunks_table).select("chunk_id", "acl_tag", "section", "n_tokens", "content").limit(10))
+
+# COMMAND ----------
+
+# MAGIC %md ### Data quality monitor
+# MAGIC Violations per expectation over the whole table (all zeros expected; the CHECK constraints reject new violations).
+
+# COMMAND ----------
+
+display(spark.sql(violations_sql(s.chunks_table, CHUNK_EXPECTATIONS)))
