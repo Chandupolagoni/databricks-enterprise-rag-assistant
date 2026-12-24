@@ -261,4 +261,3 @@ See [ROADMAP.md](ROADMAP.md): GraphRAG over policy entities, incremental updates
 
 [![GitHub](https://img.shields.io/badge/GitHub-Chandupolagoni-181717?logo=github)](https://github.com/Chandupolagoni)
 
-> All documents, people and the firm "Meridian Trust & Co." in this repository are fictional and generated for demonstration.
