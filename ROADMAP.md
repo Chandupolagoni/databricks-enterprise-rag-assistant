@@ -35,7 +35,7 @@ Items are picked roughly top to bottom; tick an item (`[x]`) in the same PR that
 - [x] Incremental ingestion: detect new / changed / deleted documents by `content_sha256` and re-chunk only those
 - [x] Auto Loader (`cloudFiles`) stream from the landing volume into `bronze_documents`
 - [x] Data quality expectations on Silver tables (no empty chunks, every chunk has an `acl_tag`)
-- [ ] Unity Catalog row filter on `silver_chunks` mirroring the RBAC rules for SQL access
+- [x] Unity Catalog row filter on `silver_chunks` mirroring the RBAC rules for SQL access
 
 ## Serving and agents
 - [ ] Package the assistant as an MLflow `ChatModel` / pyfunc and register it in Unity Catalog
