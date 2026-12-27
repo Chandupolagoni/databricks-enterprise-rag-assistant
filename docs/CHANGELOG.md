@@ -2,7 +2,7 @@
 
 All notable changes to this project. Newest first.
 
-## 2026-12-25 — Data quality expectations on the Silver tables
+## 2026-12-27 — Data quality expectations on the Silver tables
 - `ekb.data_quality`: declarative expectations for `silver_chunks` / `silver_parents`, each a Python predicate plus the same NULL-safe SQL rule. Notebook 02 validates rows before writing: empty chunks (`text_not_empty`, `n_tokens_positive`) go to `silver_chunks_quarantine`; a missing `acl_tag`, unknown `access_level`, an `acl_tag` that disagrees with `business_unit`/`access_level`, a missing parent, a duplicate `chunk_id` or a parent with a different document/`acl_tag` fails the run before anything is written. `constraint_sql` adds the rules as Delta `CHECK` constraints and `violations_sql` is a one-row monitor.
 - Why: only parse errors were checked, so an empty chunk was embedded and indexed, a chunk with a NULL `acl_tag` silently vanished from every user's results, and a confidential chunk tagged `public` after a bad metadata join would have been served to all employees. The real corpus passes with 0 violations; 12 new tests, one of which runs the SQL rules on SQLite and checks they agree with the Python predicates.
 
