@@ -40,6 +40,7 @@ A bank with many business units (compliance, operations, wealth management, asse
 | 🏷️ | **Metadata boosting** | superseded document versions are demoted behind current ones; a category named in the question ("per the SOP", "KB article") filters candidates with a safe fallback; category-named MRR@5 0.83 → 1.00 |
 | 🧩 | **Parent-child retrieval** | search small chunks for precision, send their parent passage (`silver_parents`) to the LLM under a token budget |
 | 🕸️ | **Graph expansion (GraphRAG)** | follow `REQUIRES` / `GOVERNED_BY` one hop from the retrieved policies in the validated knowledge graph and add the linked policies' best passage (RBAC-checked, capped); context recall@5 0.962 → 1.000 (multi-doc 0.952 → 1.000) |
+| ✅ | **Silver data quality** | expectations on `silver_chunks` / `silver_parents`: empty chunks quarantined; missing or inconsistent `acl_tag` fails the run before writing; same rules enforced as Delta `CHECK` constraints |
 | 🛡️ | **4 guardrails** | input filtration · PII masking · RBAC metadata filtering · output groundedness verification |
 | 📎 | **Citations** | every answer lists doc id, title, section and file path |
 | 📊 | **Evaluation** | hit rate, context precision/recall, MRR, answer correctness, refusal accuracy, LLM-as-judge, RAGAS faithfulness / context precision / context recall, `mlflow.genai.evaluate` built-in answer + retrieval scorers + bank guidelines |
@@ -174,6 +175,7 @@ databricks-enterprise-rag-assistant/
 │   ├── rerank.py                # lexical + LLM rerankers
 │   ├── autoloader.py            # Auto Loader micro-batch plan, Bronze MERGE, quarantine
 │   ├── incremental.py           # change plan: new / changed / deleted documents
+│   ├── data_quality.py          # Silver expectations, quarantine, Delta CHECK constraints
 │   ├── parent_child.py          # small-to-big: chunk → parent passage expansion
 │   ├── query_rewrite.py         # follow-up question → standalone question
 │   ├── metadata_boost.py        # latest-version preference + category filter
