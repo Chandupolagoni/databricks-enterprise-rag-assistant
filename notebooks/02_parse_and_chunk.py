@@ -43,11 +43,21 @@ from ekb.incremental import document_state, pipeline_hash, plan_changes, replace
 from ekb.parent_child import assign_parents
 from ekb.parsing import parse_bytes
 from ekb.pipeline import chunk_row_metadata
+from ekb.row_filter import (
+    FILTER_FUNCTION,
+    GRANTS_TABLE,
+    acl_grant_rows,
+    row_filter_statements,
+    secure_view_statements,
+    users_from_rows,
+)
 
 dbutils.widgets.text("catalog", "workspace")
 dbutils.widgets.text("schema", "ekb")
 dbutils.widgets.dropdown("semantic_embedder", "gte", ["gte", "hashing"])
 dbutils.widgets.dropdown("full_refresh", "false", ["false", "true"])
+dbutils.widgets.dropdown("sql_access", "view", ["view", "table", "off"])
+dbutils.widgets.text("bypass_group", "ekb_pipeline_admins")
 s = Settings.from_env(catalog=dbutils.widgets.get("catalog"), schema=dbutils.widgets.get("schema"))
 
 # COMMAND ----------
@@ -213,3 +223,39 @@ display(spark.table(s.chunks_table).select("chunk_id", "acl_tag", "section", "n_
 # COMMAND ----------
 
 display(spark.sql(violations_sql(s.chunks_table, CHUNK_EXPECTATIONS)))
+
+# COMMAND ----------
+
+# MAGIC %md ### SQL access governed by the same RBAC rules (Unity Catalog)
+# MAGIC Retrieval filters on `acl_tag`, but `SELECT` on `silver_chunks` would return every chunk. `gold_acl_grants` is
+# MAGIC regenerated from `user_entitlements` with the retriever's own `allowed_tags()`, and the predicate checks
+# MAGIC `(current_user(), acl_tag)` against it — unknown users and NULL/unknown tags see nothing.
+# MAGIC * `view`: analysts query `silver_chunks_secure`; the base table stays readable only by `bypass_group`
+# MAGIC   (Vector Search Delta Sync cannot use a source table that has a row filter).
+# MAGIC * `table`: `ALTER TABLE silver_chunks SET ROW FILTER` — only when the index is fed from another table.
+# MAGIC
+# MAGIC Optional `user_principals(user_id, principal)` maps entitlement ids to UC principals (e-mails); otherwise the
+# MAGIC `user_id` is the principal.
+
+# COMMAND ----------
+
+sql_access = dbutils.widgets.get("sql_access")
+bypass_group = dbutils.widgets.get("bypass_group").strip() or None
+if sql_access != "off":
+    grants_table = s.table(GRANTS_TABLE)
+    users = users_from_rows(r.asDict() for r in spark.table(s.table("user_entitlements")).collect())
+    principals = None
+    if spark.catalog.tableExists(s.table("user_principals")):
+        principals = {r.user_id: r.principal for r in spark.table(s.table("user_principals")).collect()}
+    grants = acl_grant_rows(users, principals)   # raises on an unmapped user or a shared principal
+    if sql_access == "view":
+        stmts = secure_view_statements(s.table("silver_chunks_secure"), s.chunks_table, grants_table, bypass_group)
+    else:
+        stmts = row_filter_statements(s.chunks_table, s.table(FILTER_FUNCTION), grants_table, bypass_group)
+    spark.sql(stmts[0])
+    (spark.createDataFrame(pd.DataFrame(grants, columns=["principal", "user_id", "acl_tag"]))
+     .write.mode("overwrite").saveAsTable(grants_table))
+    for stmt in stmts[1:]:
+        spark.sql(stmt)
+    print(f"{sql_access}: {len(grants)} grants for {len(users)} users")
+    display(spark.table(grants_table).groupBy("principal").agg(F.count("*").alias("tags")).orderBy("principal"))

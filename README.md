@@ -81,7 +81,7 @@ flowchart LR
 **In simple words**
 1. Documents land in a Unity Catalog **volume** and are picked up by **Auto Loader** (`cloudFiles`, only new or overwritten files) as bytes, with their business unit, category and access level, into `bronze_documents`; a file without a metadata row is quarantined in `bronze_quarantine` instead of bypassing RBAC (`autoloader.py`).
 2. Each format is parsed into sections → `silver_documents`. Only documents whose bytes, governance metadata or chunking pipeline changed since the last run are reprocessed (`incremental.py`), so the index re-embeds just those.
-3. Sections are cut into **chunks** (semantic + sliding window). Every chunk carries an `acl_tag` like `compliance:confidential`.
+3. Sections are cut into **chunks** (semantic + sliding window). Every chunk carries an `acl_tag` like `compliance:confidential`; SQL users read chunks through `silver_chunks_secure` (or a UC row filter), which applies the same entitlements (`row_filter.py`).
 4. A **Vector Search Delta Sync index** embeds the chunks with `databricks-gte-large-en` and stays in sync through Change Data Feed.
 5. A question passes the input guardrail, is searched with **hybrid search filtered to the user's entitlements**, reranked, PII-masked, answered by the LLM, then verified for groundedness before it is returned with citations.
 
@@ -176,6 +176,7 @@ databricks-enterprise-rag-assistant/
 │   ├── autoloader.py            # Auto Loader micro-batch plan, Bronze MERGE, quarantine
 │   ├── incremental.py           # change plan: new / changed / deleted documents
 │   ├── data_quality.py          # Silver expectations, quarantine, Delta CHECK constraints
+│   ├── row_filter.py            # UC row filter / secure view mirroring RBAC for SQL access
 │   ├── parent_child.py          # small-to-big: chunk → parent passage expansion
 │   ├── query_rewrite.py         # follow-up question → standalone question
 │   ├── metadata_boost.py        # latest-version preference + category filter
