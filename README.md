@@ -191,6 +191,7 @@ databricks-enterprise-rag-assistant/
 │   ├── pii_detectors.py         # regex + optional Presidio PII detectors, span merging
 │   ├── prompting.py             # citation-forcing prompt
 │   ├── assistant.py             # orchestration + MLflow trace spans
+│   ├── serving.py               # MLflow pyfunc chat model: chat schema in/out, server-side entitlements
 │   ├── evaluation.py            # retriever + generation metrics, LLM judge
 │   ├── ragas_metrics.py         # RAGAS faithfulness, context precision / recall
 │   ├── mlflow_eval.py           # mlflow.genai.evaluate records, built-in answer/retrieval + guideline scorers
@@ -205,7 +206,8 @@ databricks-enterprise-rag-assistant/
 │   ├── 03_vector_index.py       # Vector Search endpoint + Delta Sync index
 │   ├── 04_assistant.py          # demo: citations, RBAC, guardrails
 │   ├── 05_evaluation.py         # metrics, LLM judge, MLflow, quality gate
-│   └── 06_knowledge_graph.py    # GraphRAG: extraction, validation, resolution → silver_kg_* (+ Neo4j export)
+│   ├── 06_knowledge_graph.py    # GraphRAG: extraction, validation, resolution → silver_kg_* (+ Neo4j export)
+│   └── 07_register_model.py     # log the pyfunc chat model, register it in Unity Catalog (@challenger)
 ├── data/
 │   ├── raw/<business_unit>/     # 24 synthetic docs in 5 formats
 │   ├── metadata/documents.csv   # business unit, category, access level, version

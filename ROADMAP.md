@@ -38,7 +38,7 @@ Items are picked roughly top to bottom; tick an item (`[x]`) in the same PR that
 - [x] Unity Catalog row filter on `silver_chunks` mirroring the RBAC rules for SQL access
 
 ## Serving and agents
-- [ ] Package the assistant as an MLflow `ChatModel` / pyfunc and register it in Unity Catalog
+- [x] Package the assistant as an MLflow `ChatModel` / pyfunc and register it in Unity Catalog
 - [ ] Deploy to a Model Serving endpoint with AI Gateway rate limits and inference tables
 - [ ] FastAPI wrapper with OAuth 2.0 / JWT bearer-token auth mapping the token's claims to `UserContext`
 - [ ] MCP tool server exposing `search_policies`, `get_document`, `lookup_entitlements`
